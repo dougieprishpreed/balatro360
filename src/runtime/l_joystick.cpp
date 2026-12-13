@@ -2,6 +2,7 @@
 #include "modules.h"
 #include "event.h"
 
+#include <math.h>
 #include <string.h>
 
 namespace rt {
@@ -72,6 +73,43 @@ int j_getGamepadAxis(lua_State* L) {
     plat::Lock lock(padMutex());
     lua_pushnumber(L, a >= 0 ? j->state.axes[a] : 0.0);
     return 1;
+}
+
+// Stick dead zones, round, with the rest of the stick's travel stretched
+// over 0..1, so a value just past the edge is small instead of jumping to
+// the edge's size. Balatro moves its cursor with the right stick from 0.2
+// on (engine/controller.lua), so a worn stick resting past XInput's
+// per-axis dead zone (0.27) put a cursor on the screen that drifted, and
+// only what was under it could be picked (issue #8). Now the right stick
+// has to rest past 0.41 before the cursor shows. The sizes default to
+// XInput's (the XDK's XINPUT_GAMEPAD_*_THUMB_DEADZONE); b360_config.lua's
+// B360_STICK_DEADZONE sets both, and B360_STICKS = false turns the sticks
+// off (d-pad only; the triggers still work), see hooks.lua.
+float g_deadzone[2] = {7849.0f / 32767.0f, 8689.0f / 32767.0f};
+bool g_sticksOn = true;
+
+void applyDeadzone(float& x, float& y, float deadzone) {
+    if (!g_sticksOn) {
+        x = y = 0.0f;
+        return;
+    }
+    if (deadzone <= 0.0f) return;
+    float m = sqrtf(x * x + y * y);
+    if (m <= deadzone) {
+        x = y = 0.0f;
+        return;
+    }
+    float scaled = (m - deadzone) / (1.0f - deadzone);
+    if (scaled > 1.0f) scaled = 1.0f;
+    x = x / m * scaled;
+    y = y / m * scaled;
+}
+
+plat::PadState filtered(const plat::PadState& raw) {
+    plat::PadState p = raw;
+    applyDeadzone(p.axes[plat::AXIS_LEFTX], p.axes[plat::AXIS_LEFTY], g_deadzone[0]);
+    applyDeadzone(p.axes[plat::AXIS_RIGHTX], p.axes[plat::AXIS_RIGHTY], g_deadzone[1]);
+    return p;
 }
 
 plat::PadState snapshot(Joystick* j) {
@@ -293,10 +331,24 @@ int w_getGamepadMappingString(lua_State* L) {
     return 1;
 }
 
+// love.joystick._b360_setSticks(on, deadzone): the sticks on or off, and
+// both sticks' dead zone, 0 (none) to 0.9 of their travel; nil keeps
+// XInput's sizes (see g_deadzone).
+int w_setSticks(lua_State* L) {
+    g_sticksOn = lua_isnoneornil(L, 1) || lua_toboolean(L, 1);
+    if (lua_isnumber(L, 2)) {
+        float dz = (float)lua_tonumber(L, 2);
+        dz = dz < 0.0f ? 0.0f : (dz > 0.9f ? 0.9f : dz);
+        g_deadzone[0] = g_deadzone[1] = dz;
+    }
+    return 0;
+}
+
 const luaL_Reg kFuncs[] = {
     {"getJoysticks", w_getJoysticks}, {"getJoystickCount", w_getJoystickCount},
     {"loadGamepadMappings", w_true}, {"saveGamepadMappings", w_nil},
-    {"setGamepadMapping", w_true}, {"getGamepadMappingString", w_getGamepadMappingString}, {NULL, NULL}};
+    {"setGamepadMapping", w_true}, {"getGamepadMappingString", w_getGamepadMappingString},
+    {"_b360_setSticks", w_setSticks}, {NULL, NULL}};
 
 }  // namespace
 
@@ -313,8 +365,10 @@ void update() {
 }
 
 // Events for the change from the last state to this one.
-void applyState(const plat::PadState now[plat::MAX_PADS]) {
+void applyState(const plat::PadState raw[plat::MAX_PADS]) {
     double t = plat::getTime();
+    plat::PadState now[plat::MAX_PADS];
+    for (int i = 0; i < plat::MAX_PADS; ++i) now[i] = filtered(raw[i]);
     for (int i = 0; i < plat::MAX_PADS; ++i) {
         Joystick* j = pad(i);
         plat::PadState prev;

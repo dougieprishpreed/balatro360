@@ -65,6 +65,9 @@ return {
     B360_SAFE_AREA = 0.92,  -- shrink the picture if your TV cuts off the edges
     F_RUMBLE = 1.0,         -- controller rumble strength; 0 turns it off
     B360_FPS = 30,          -- always 30 fps, instead of switching between 60 and 30
+    B360_STICK_DEADZONE = 0.4, -- a bigger analog stick dead zone (the default is
+                            -- about 0.25; false for none)
+    B360_STICKS = false,    -- analog sticks off; the d-pad still works
 }
 ```
 
@@ -78,6 +81,9 @@ Keep only the lines you want.
   game, and it only does this once.
 * **The edges of the picture are cut off.** Set `B360_SAFE_AREA` (see
   [Settings](#settings)).
+* **A cursor appears and drifts across the screen.** A worn analog stick is
+  drifting. Set a bigger `B360_STICK_DEADZONE`, or turn the sticks off with
+  `B360_STICKS = false` (see [Settings](#settings)).
 * **It doesn't run in Xenia.** Balatro360 only runs on a real console.
 * **Anything else:** please
   [open an issue](https://github.com/dougieprishpreed/balatro360/issues) and

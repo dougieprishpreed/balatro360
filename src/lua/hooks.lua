@@ -36,6 +36,10 @@ local hooks = {}
 --     B360_RENDER_THREAD = false  draw on the game's thread (xSDK build; also
 --                             turns interpolation off)
 --     B360_SAFE_AREA = 0.9    shrink the picture for TVs that crop the edges
+--     B360_STICK_DEADZONE = 0.35  the analog sticks' dead zone, 0 to 0.9 of
+--                             their travel (default XInput's, about 0.25;
+--                             false for none), for a stick that drifts
+--     B360_STICKS = false     analog sticks off (the d-pad still works)
 local user_config
 local function config()
 	if user_config then return user_config end
@@ -498,6 +502,27 @@ local function install_shader_hooks(cfg)
 	end
 end
 
+-- Analog sticks (see l_joystick.cpp): round dead zones of XInput's sizes
+-- by default. B360_STICK_DEADZONE sets both sticks' (0 to 0.9 of their
+-- travel; false or 0 for none) and B360_STICKS = false turns them off, for
+-- a stick that drifts and puts Balatro's cursor on the screen (issue #8).
+local function apply_stick_config(cfg)
+	local set = love.joystick and love.joystick._b360_setSticks
+	if not set then return end
+	local dz = cfg.B360_STICK_DEADZONE
+	if dz == false then dz = 0 end
+	if dz ~= nil and type(dz) ~= "number" then
+		print("b360_config.lua: B360_STICK_DEADZONE should be a number or false")
+		dz = nil
+	end
+	set(cfg.B360_STICKS ~= false, dz)
+	if cfg.B360_STICKS == false then
+		print("[b360] analog sticks off")
+	elseif dz then
+		print(string.format("[b360] stick dead zone %.2f", dz))
+	end
+end
+
 -- Called by boot.lua after main.lua (and every module it requires) loaded.
 function love._b360_postmain()
 	local copied, n = flatten_classes()
@@ -509,6 +534,7 @@ function love._b360_postmain()
 	apply_frame_rate(cfg)
 	install_perf_tools(cfg)
 	install_shader_hooks(cfg)
+	apply_stick_config(cfg)
 end
 
 -- Wrap require so hooks run once their module has loaded.

@@ -1242,6 +1242,17 @@ private:
 #endif
     }
 
+    void logNoFlip() {
+#ifdef __XSDK__
+        XsdkPresentStats st;
+        xsdk_present_stats(&st);
+        plat::log("[vk] no frame came off screen for 2 s: %u vblanks, %u flips, %u missed, %u late",
+                  (unsigned)st.vblanks, (unsigned)st.flips, (unsigned)st.missed, (unsigned)st.late);
+#else
+        plat::log("[vk] no swapchain image for 2 s");
+#endif
+    }
+
     // --------------------------------------------------------- render passes
     VkRenderPass renderPass(VkAttachmentLoadOp load, VkImageLayout initial, VkImageLayout final) {
         std::pair<int, std::pair<int, int> > key((int)load, std::make_pair((int)initial, (int)final));
@@ -1308,7 +1319,16 @@ private:
             beginFrame();
             Frame& f = frames[frame];
             double t0 = gpuEvery > 0 ? plat::getTime() : 0.0;
-            VkResult r = vkAcquireNextImageKHR(dev, swapchain, ~(u64)0, f.acquired, VK_NULL_HANDLE, &imageIndex);
+            // Waits as long as it takes, but says so in b360.log when no
+            // frame has come off screen for 2 s: the display hasn't flipped
+            // (no vblank came on an output the display was set up wrong
+            // for, issues #5 and #7, and nothing said where it stopped).
+            VkResult r;
+            for (int tries = 0;; ++tries) {
+                r = vkAcquireNextImageKHR(dev, swapchain, 2000000000ull, f.acquired, VK_NULL_HANDLE, &imageIndex);
+                if (r != VK_TIMEOUT && r != VK_NOT_READY) break;
+                if (tries == 0) logNoFlip();
+            }
             if (gpuEvery > 0) cpuAcquire += plat::getTime() - t0;
             if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
                 vkOk(r, "vkAcquireNextImageKHR");

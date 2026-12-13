@@ -92,6 +92,9 @@ return {
     B360_FPS = "auto",      -- 60, 30 or "auto" (the default): 60 while the game
                             -- keeps up, otherwise a steady 30
     B360_SAFE_AREA = 0.92,  -- shrink the picture if your TV crops the edges
+    B360_STICK_DEADZONE = 0.4, -- both analog sticks' round dead zone, 0 to 0.9
+                            -- (default XInput's, about 0.25; false for none)
+    B360_STICKS = false,    -- analog sticks off (d-pad only)
     B360_HALF_RES_BACKGROUND = false, -- draw the swirling backgrounds at full
                             -- resolution (they're blocks of two pixels anyway)
     B360_CRT_BLOOM = "original", -- the CRT bloom setting's own 49 samples a

@@ -396,10 +396,9 @@ bool dirList(const std::string& path, std::vector<std::string>& names) {
 
 // ------------------------------------------------------------------- input
 namespace {
-float stick(SHORT v, SHORT deadzone) {
-    if (v > -deadzone && v < deadzone) return 0.0f;
-    float f = v < 0 ? (float)v / 32768.0f : (float)v / 32767.0f;
-    return f;
+// Raw; love.joystick applies the dead zones (l_joystick.cpp).
+float stick(SHORT v) {
+    return v < 0 ? (float)v / 32768.0f : (float)v / 32767.0f;
 }
 }  // namespace
 
@@ -426,10 +425,10 @@ void padPoll(PadState pads[MAX_PADS]) {
         p.buttons[PAD_DPLEFT] = (b & XINPUT_GAMEPAD_DPAD_LEFT) != 0;
         p.buttons[PAD_DPRIGHT] = (b & XINPUT_GAMEPAD_DPAD_RIGHT) != 0;
         // SDL/LÖVE conventions: Y axes point down, triggers 0..1.
-        p.axes[AXIS_LEFTX] = stick(st.Gamepad.sThumbLX, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
-        p.axes[AXIS_LEFTY] = -stick(st.Gamepad.sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
-        p.axes[AXIS_RIGHTX] = stick(st.Gamepad.sThumbRX, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE);
-        p.axes[AXIS_RIGHTY] = -stick(st.Gamepad.sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE);
+        p.axes[AXIS_LEFTX] = stick(st.Gamepad.sThumbLX);
+        p.axes[AXIS_LEFTY] = -stick(st.Gamepad.sThumbLY);
+        p.axes[AXIS_RIGHTX] = stick(st.Gamepad.sThumbRX);
+        p.axes[AXIS_RIGHTY] = -stick(st.Gamepad.sThumbRY);
         p.axes[AXIS_TRIGGERLEFT] =
             st.Gamepad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? st.Gamepad.bLeftTrigger / 255.0f : 0.0f;
         p.axes[AXIS_TRIGGERRIGHT] =

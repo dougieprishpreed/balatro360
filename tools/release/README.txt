@@ -54,6 +54,9 @@ Create apps\balatro360\game\b360_config.lua with a text editor, for example:
         B360_SAFE_AREA = 0.92,   -- shrink the picture if your TV cuts off the edges
         F_RUMBLE = 1.0,          -- controller rumble strength, 0 to turn it off
         B360_FPS = 30,           -- always 30 fps, instead of switching between 60 and 30
+        B360_STICK_DEADZONE = 0.4, -- a bigger analog stick dead zone (default about
+                                 -- 0.25; false for none), if a cursor drifts on screen
+        B360_STICKS = false,     -- analog sticks off; the d-pad still works
     }
 
 

@@ -35,9 +35,7 @@ const char* kSourceRoot = "game:/game";
 const char* kSaveRoot = "game:/save";
 const char* kLogPath = "game:/b360.log";
 
-// XInput's standard dead zones (the XDK's XINPUT_GAMEPAD_* constants).
-const int kLeftDeadzone = 7849;
-const int kRightDeadzone = 8689;
+// Sticks are read raw; love.joystick applies their dead zones (l_joystick.cpp).
 const int kTriggerThreshold = 30;
 
 double g_start = 0.0;
@@ -396,8 +394,7 @@ bool dirList(const std::string& path, std::vector<std::string>& names) {
 
 // ------------------------------------------------------------------- input
 namespace {
-float stick(i16 v, int deadzone) {
-    if (v > -deadzone && v < deadzone) return 0.0f;
+float stick(i16 v) {
     return v < 0 ? (float)v / 32768.0f : (float)v / 32767.0f;
 }
 }  // namespace
@@ -428,10 +425,10 @@ void padPoll(PadState pads[MAX_PADS]) {
         p.buttons[PAD_DPLEFT] = (b & INPUT_GAMEPAD_DPAD_LEFT) != 0;
         p.buttons[PAD_DPRIGHT] = (b & INPUT_GAMEPAD_DPAD_RIGHT) != 0;
         // SDL/LÖVE conventions: Y axes point down, triggers 0..1.
-        p.axes[AXIS_LEFTX] = stick(g.thumb_lx, kLeftDeadzone);
-        p.axes[AXIS_LEFTY] = -stick(g.thumb_ly, kLeftDeadzone);
-        p.axes[AXIS_RIGHTX] = stick(g.thumb_rx, kRightDeadzone);
-        p.axes[AXIS_RIGHTY] = -stick(g.thumb_ry, kRightDeadzone);
+        p.axes[AXIS_LEFTX] = stick(g.thumb_lx);
+        p.axes[AXIS_LEFTY] = -stick(g.thumb_ly);
+        p.axes[AXIS_RIGHTX] = stick(g.thumb_rx);
+        p.axes[AXIS_RIGHTY] = -stick(g.thumb_ry);
         p.axes[AXIS_TRIGGERLEFT] = g.left_trigger > kTriggerThreshold ? g.left_trigger / 255.0f : 0.0f;
         p.axes[AXIS_TRIGGERRIGHT] = g.right_trigger > kTriggerThreshold ? g.right_trigger / 255.0f : 0.0f;
     }
