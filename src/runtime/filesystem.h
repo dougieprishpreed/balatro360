@@ -25,6 +25,12 @@ bool createDirectory(const std::string& path);
 bool info(const std::string& path, plat::PathInfo& out);
 void list(const std::string& path, std::vector<std::string>& names);
 
+// love.filesystem.mount for folders: game paths under `point` read from
+// nativeDir. append: searched after earlier mounts, else before them.
+bool mount(const std::string& nativeDir, const std::string& point, bool append);
+bool unmount(const std::string& nativeDir);
+std::string mountPoint(const std::string& nativeDir);   // "" if not mounted
+
 std::string saveDirectory();
 std::string sourceDirectory();
 

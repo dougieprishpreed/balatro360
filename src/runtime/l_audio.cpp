@@ -6,6 +6,7 @@
 // "stream" sources are decoded incrementally while they play.
 #include "modules.h"
 #include "filesystem.h"
+#include "data_objects.h"
 
 #include <math.h>
 #include <string.h>
@@ -277,6 +278,37 @@ std::map<std::string, Ref<StreamData> >& streamCache() {
     return m;
 }
 
+// Mods hand over a file's bytes (FileData, Decoder) rather than a path, and
+// Lost Edition registers one 10.7 MB music file as five tracks: sounds made
+// from the same bytes share one cache entry, keyed by the bytes' size and hash.
+std::string bytesKey(const std::vector<u8>& bytes) {
+    u32 h1 = 2166136261u, h2 = 0x9E3779B9u;
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        h1 = (h1 ^ bytes[i]) * 16777619u;
+        h2 = (h2 ^ bytes[i]) * 0x01000193u + 0x7F4A7C15u;
+    }
+    char key[64];
+    snprintf(key, sizeof key, "\001bytes:%lu:%08x%08x", (unsigned long)bytes.size(), (unsigned)h1, (unsigned)h2);
+    return key;
+}
+
+// Steamodded's sound thread drops the stream flag it is sent, so mod music
+// comes as static sources: decoded whole, 75 MB per copy of Lost Edition's
+// music. A static source from a mod's bytes longer than this streams instead
+// (same playback, looping and seeking).
+const double kMaxStaticSeconds = 20.0;
+
+bool longOgg(const std::vector<u8>& bytes) {
+    if (bytes.empty()) return false;
+    int verr = 0;
+    stb_vorbis* v = stb_vorbis_open_memory(&bytes[0], (int)bytes.size(), &verr, NULL);
+    if (!v) return false;
+    stb_vorbis_info info = stb_vorbis_get_info(v);
+    double seconds = info.sample_rate ? (double)stb_vorbis_stream_length_in_samples(v) / info.sample_rate : 0;
+    stb_vorbis_close(v);
+    return seconds > kMaxStaticSeconds && info.channels <= 2;
+}
+
 bool decodeStatic(const std::vector<u8>& file, SoundBuffer* buf) {
     int channels = 0, rate = 0;
     short* out = NULL;
@@ -290,18 +322,25 @@ bool decodeStatic(const std::vector<u8>& file, SoundBuffer* buf) {
 }
 
 // Returns a new reference, or NULL (err set).
-SoundBuffer* loadSoundBuffer(const std::string& path, std::string& err) {
+SoundBuffer* loadSoundBuffer(const std::string& path, std::string& err, const std::vector<u8>* bytes = NULL) {
+    const std::string key = bytes ? bytesKey(*bytes) : path;
     {
         plat::Lock lock(cacheMutex());
-        std::map<std::string, Ref<SoundBuffer> >::iterator it = bufferCache().find(path);
+        std::map<std::string, Ref<SoundBuffer> >::iterator it = bufferCache().find(key);
         if (it != bufferCache().end()) {
             it->second->retain();
             return it->second.get();
         }
     }
     std::vector<u8> file;
-    if (!fs::read(path, file) || file.empty()) {
+    if (bytes) {
+        file = *bytes;
+    } else if (!fs::read(path, file) || file.empty()) {
         err = "Could not open file " + path + ". Does not exist.";
+        return NULL;
+    }
+    if (file.empty()) {
+        err = "Could not decode audio file " + path;
         return NULL;
     }
     SoundBuffer* buf = new SoundBuffer;
@@ -321,22 +360,29 @@ SoundBuffer* loadSoundBuffer(const std::string& path, std::string& err) {
         buf->channels = 2;
     }
     plat::Lock lock(cacheMutex());
-    bufferCache()[path] = buf;
+    bufferCache()[key] = buf;
     return buf;
 }
 
-StreamData* loadStreamData(const std::string& path, std::string& err) {
+StreamData* loadStreamData(const std::string& path, std::string& err, const std::vector<u8>* bytes = NULL) {
+    const std::string key = bytes ? bytesKey(*bytes) : path;
     {
         plat::Lock lock(cacheMutex());
-        std::map<std::string, Ref<StreamData> >::iterator it = streamCache().find(path);
+        std::map<std::string, Ref<StreamData> >::iterator it = streamCache().find(key);
         if (it != streamCache().end()) {
             it->second->retain();
             return it->second.get();
         }
     }
     std::vector<u8> file;
-    if (!fs::read(path, file) || file.empty()) {
+    if (bytes) {
+        file = *bytes;
+    } else if (!fs::read(path, file) || file.empty()) {
         err = "Could not open file " + path + ". Does not exist.";
+        return NULL;
+    }
+    if (file.empty()) {
+        err = "Could not decode audio file " + path;
         return NULL;
     }
     StreamData* sd = new StreamData;
@@ -360,17 +406,19 @@ StreamData* loadStreamData(const std::string& path, std::string& err) {
         return NULL;
     }
     plat::Lock lock(cacheMutex());
-    streamCache()[path] = sd;
+    streamCache()[key] = sd;
     return sd;
 }
 
 // Returns a new Source reference; raises a Lua error on failure (no locks held).
-Source* newSourceFromFile(lua_State* L, const std::string& path, bool isStatic) {
+Source* newSourceFromFile(lua_State* L, const std::string& path, bool isStatic,
+                          const std::vector<u8>* bytes = NULL) {
     std::string err;
+    if (isStatic && bytes && longOgg(*bytes)) isStatic = false;
     Source* s = new Source;
     s->isStatic = isStatic;
     if (isStatic) {
-        SoundBuffer* buf = loadSoundBuffer(path, err);
+        SoundBuffer* buf = loadSoundBuffer(path, err, bytes);
         if (buf) {
             s->buffer = buf;
             buf->release();
@@ -378,7 +426,7 @@ Source* newSourceFromFile(lua_State* L, const std::string& path, bool isStatic) 
             s->rate = buf->rate;
         }
     } else {
-        StreamData* sd = loadStreamData(path, err);
+        StreamData* sd = loadStreamData(path, err, bytes);
         if (sd) {
             s->stream = sd;
             sd->release();
@@ -538,11 +586,14 @@ const luaL_Reg kSourceMethods[] = {
     {"setPosition", s_noop}, {"setRelative", s_noop}, {"setAttenuationDistances", s_noop},
     {"setVolumeLimits", s_noop}, {"isRelative", s_true}, {NULL, NULL}};
 
+// newSource(path | FileData | Decoder, type)
 int w_newSource(lua_State* L) {
-    std::string path = luax_checkstring(L, 1);
+    const std::vector<u8>* bytes = NULL;
+    std::string path;
+    if (!toFileBytes(L, 1, bytes, path)) path = luax_checkstring(L, 1);
     const char* type = luaL_optstring(L, 2, "stream");
     bool isStatic = strcmp(type, "static") == 0;
-    Source* s = newSourceFromFile(L, path, isStatic);
+    Source* s = newSourceFromFile(L, path, isStatic, bytes);
     luax_pushobject(L, "Source", s);
     s->release();
     return 1;

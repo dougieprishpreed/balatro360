@@ -44,6 +44,72 @@ bool normalize(const std::string& in, std::string& out) {
 static std::string savePath(const std::string& p) { return plat::joinPath(plat::saveRoot(), p); }
 static std::string sourcePath(const std::string& p) { return plat::joinPath(plat::sourceRoot(), p); }
 
+// love.filesystem.mount: folders mapped into the game's paths (mods' assets).
+struct Mount {
+    std::string dir;     // native folder
+    std::string point;   // normalised game path ("" = the root)
+};
+
+plat::Mutex& mountMutex() {
+    static plat::Mutex m;
+    return m;
+}
+
+std::vector<Mount>& mounts() {
+    static std::vector<Mount> m;
+    return m;
+}
+
+// Native paths for game path p in the mounted folders, in search order.
+static void mountedPaths(const std::string& p, std::vector<std::string>& out) {
+    plat::Lock lock(mountMutex());
+    const std::vector<Mount>& ms = mounts();
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const std::string& m = ms[i].point;
+        if (m.empty()) out.push_back(plat::joinPath(ms[i].dir, p));
+        else if (p == m) out.push_back(ms[i].dir);
+        else if (p.size() > m.size() && p.compare(0, m.size(), m) == 0 && p[m.size()] == '/')
+            out.push_back(plat::joinPath(ms[i].dir, p.substr(m.size() + 1)));
+    }
+}
+
+bool mount(const std::string& nativeDir, const std::string& point, bool append) {
+    plat::PathInfo info;
+    if (!plat::pathInfo(nativeDir, info) || info.type != plat::PATH_DIR) return false;
+    std::string p;
+    if (!normalize(point, p)) return false;
+    plat::Lock lock(mountMutex());
+    std::vector<Mount>& ms = mounts();
+    for (size_t i = 0; i < ms.size(); ++i)
+        if (ms[i].dir == nativeDir) return true;
+    Mount m;
+    m.dir = nativeDir;
+    m.point = p;
+    if (append) ms.push_back(m);
+    else ms.insert(ms.begin(), m);
+    return true;
+}
+
+bool unmount(const std::string& nativeDir) {
+    plat::Lock lock(mountMutex());
+    std::vector<Mount>& ms = mounts();
+    for (size_t i = 0; i < ms.size(); ++i) {
+        if (ms[i].dir == nativeDir) {
+            ms.erase(ms.begin() + i);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string mountPoint(const std::string& nativeDir) {
+    plat::Lock lock(mountMutex());
+    const std::vector<Mount>& ms = mounts();
+    for (size_t i = 0; i < ms.size(); ++i)
+        if (ms[i].dir == nativeDir) return ms[i].point;
+    return std::string();
+}
+
 // Logs file operations slow enough to cause a visible hitch if they happen
 // on the game thread (the log names the file, so hitches can be traced).
 struct SlowOpLog {
@@ -62,7 +128,12 @@ bool read(const std::string& path, std::vector<u8>& out) {
     if (!normalize(path, p) || p.empty()) return false;
     SlowOpLog slow("reading", p);
     if (plat::fileRead(savePath(p), out)) return true;
-    return plat::fileRead(sourcePath(p), out);
+    if (plat::fileRead(sourcePath(p), out)) return true;
+    std::vector<std::string> extra;
+    mountedPaths(p, extra);
+    for (size_t i = 0; i < extra.size(); ++i)
+        if (plat::fileRead(extra[i], out)) return true;
+    return false;
 }
 
 bool read(const std::string& path, std::string& out) {
@@ -106,7 +177,24 @@ bool info(const std::string& path, plat::PathInfo& out) {
         return true;
     }
     if (plat::pathInfo(savePath(p), out)) return true;
-    return plat::pathInfo(sourcePath(p), out);
+    if (plat::pathInfo(sourcePath(p), out)) return true;
+    std::vector<std::string> extra;
+    mountedPaths(p, extra);
+    for (size_t i = 0; i < extra.size(); ++i)
+        if (plat::pathInfo(extra[i], out)) return true;
+    // a mount point's parents are folders too
+    plat::Lock lock(mountMutex());
+    const std::vector<Mount>& ms = mounts();
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const std::string& m = ms[i].point;
+        if (m.size() > p.size() && m.compare(0, p.size(), p) == 0 && m[p.size()] == '/') {
+            out.type = plat::PATH_DIR;
+            out.size = 0;
+            out.modtime = 0;
+            return true;
+        }
+    }
+    return false;
 }
 
 void list(const std::string& path, std::vector<std::string>& names) {
@@ -115,6 +203,22 @@ void list(const std::string& path, std::vector<std::string>& names) {
     std::vector<std::string> a, b;
     plat::dirList(savePath(p), a);
     plat::dirList(sourcePath(p), b);
+    std::vector<std::string> extra;
+    mountedPaths(p, extra);
+    for (size_t i = 0; i < extra.size(); ++i) plat::dirList(extra[i], b);
+    {
+        // a mount point shows up in its parent's listing
+        plat::Lock lock(mountMutex());
+        const std::vector<Mount>& ms = mounts();
+        for (size_t i = 0; i < ms.size(); ++i) {
+            const std::string& m = ms[i].point;
+            std::string rest;
+            if (p.empty()) rest = m;
+            else if (m.size() > p.size() && m.compare(0, p.size(), p) == 0 && m[p.size()] == '/')
+                rest = m.substr(p.size() + 1);
+            if (!rest.empty()) b.push_back(rest.substr(0, rest.find('/')));
+        }
+    }
     names = a;
     for (size_t i = 0; i < b.size(); ++i)
         if (std::find(names.begin(), names.end(), b[i]) == names.end()) names.push_back(b[i]);

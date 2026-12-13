@@ -4,6 +4,7 @@
 #include "modules.h"
 #include "event.h"
 #include "embedded_lua.h"
+#include "lovely.h"
 #include "../common/build_id.h"
 
 #include <stdlib.h>
@@ -102,6 +103,7 @@ lua_State* newLuaState(bool mainThread) {
     }
 
     runEmbedded(L, kLua_common, kLua_common_size, "=[b360 common]", 0);
+    lovely::open(L);
     return L;
 }
 
@@ -125,6 +127,7 @@ int run(int argc, char** argv) {
         return 1;
     }
 
+    lovely::init();
     lua_State* L = newLuaState(true);
 
     // arg table

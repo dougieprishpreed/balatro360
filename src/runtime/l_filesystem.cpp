@@ -1,6 +1,8 @@
 // love.filesystem
 #include "modules.h"
 #include "filesystem.h"
+#include "lovely.h"
+#include "data_objects.h"
 #include "game_unpack.h"
 
 #include <string.h>
@@ -220,6 +222,30 @@ int w_unpackGame(lua_State* L) {
     return 1;
 }
 
+// mount(folder, mountpoint [, appendToPath]): folders only (no .zip). A
+// folder is in the save directory, or a native path (nativefs.lua passes a
+// fourth argument, true).
+std::string mountDir(lua_State* L) {
+    std::string dir = luax_checkstring(L, 1);
+    if (lua_toboolean(L, 4)) return dir;
+    plat::PathInfo info;
+    std::string inSave = plat::joinPath(plat::saveRoot(), dir);
+    if (plat::pathInfo(inSave, info) && info.type == plat::PATH_DIR) return inSave;
+    return dir;
+}
+
+int w_mount(lua_State* L) {
+    std::string dir = mountDir(L);
+    std::string point = luax_checkstring(L, 2);
+    lua_pushboolean(L, fs::mount(dir, point, luax_optboolean(L, 3, false)));
+    return 1;
+}
+
+int w_unmount(lua_State* L) {
+    lua_pushboolean(L, fs::unmount(mountDir(L)));
+    return 1;
+}
+
 const luaL_Reg kFuncs[] = {
     {"_b360_unpackGame", w_unpackGame},
     {"getInfo", w_getInfo},
@@ -238,8 +264,9 @@ const luaL_Reg kFuncs[] = {
     {"getIdentity", w_getIdentity},
     {"setIdentity", w_true},
     {"isFused", w_true},
-    {"mount", w_false},
-    {"unmount", w_false},
+    {"mount", w_mount},
+    {"unmount", w_unmount},
+    {"newFileData", w_newFileData},
     {"load", w_load},
     {"lines", w_lines},
     {"exists", w_exists},
@@ -266,11 +293,12 @@ int loadFileChunk(lua_State* L, const std::string& path) {
         // Keep the newline so line numbers stay correct.
         while (start < data.size() && data[start] != '\n') ++start;
     }
-    return luaL_loadbuffer(L, data.data() + start, data.size() - start, chunkname.c_str());
+    return lovely::loadBuffer(L, data.data() + start, data.size() - start, chunkname.c_str());
 }
 
 void open_filesystem(lua_State* L) {
     fs::init();
+    registerDataTypes(L);
     luax_registermodule(L, "filesystem", kFuncs);
 }
 

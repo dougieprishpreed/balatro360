@@ -12,7 +12,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src", "lua")
 OUT = os.path.join(ROOT, "src", "runtime", "embedded_lua.h")
-FILES = ["common.lua", "hooks.lua", "boot.lua"]
+FILES = ["common.lua", "hooks.lua", "boot.lua", "nativefs.lua"]
 
 
 def main():

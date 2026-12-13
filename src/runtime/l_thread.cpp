@@ -2,6 +2,8 @@
 // through named or anonymous Channels.
 #include "modules.h"
 #include "variant.h"
+#include "lovely.h"
+#include "data_objects.h"
 #include "event.h"
 
 #include <deque>
@@ -195,7 +197,7 @@ private:
         lua_remove(L, -2);
         int tb = lua_gettop(L);
         std::string chunk = "@" + name;
-        int status = luaL_loadbuffer(L, code.data(), code.size(), chunk.c_str());
+        int status = lovely::loadBuffer(L, code.data(), code.size(), chunk.c_str());
         if (status == 0) {
             for (size_t i = 0; i < args.size(); ++i) args[i].toLua(L);
             status = lua_pcall(L, (int)args.size(), 0, tb);
@@ -337,8 +339,17 @@ int t_getError(lua_State* L) {
 }
 
 int w_newThread(lua_State* L) {
-    std::string arg = luax_checkstring(L, 1);
     std::string code, name;
+    const std::vector<u8>* fileBytes = NULL;
+    if (toFileBytes(L, 1, fileBytes, name)) {
+        // newThread(FileData): its bytes, named after the file
+        code.assign(fileBytes->begin(), fileBytes->end());
+        LuaThread* t = new LuaThread(code, name);
+        luax_pushobject(L, "Thread", t);
+        t->release();
+        return 1;
+    }
+    std::string arg = luax_checkstring(L, 1);
     bool isCode = arg.find('\n') != std::string::npos || arg.size() > 1024;
     if (!isCode) {
         std::vector<u8> data;

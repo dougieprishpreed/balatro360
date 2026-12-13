@@ -32,12 +32,21 @@ the parts of the LÖVE 11 API the game uses. It builds with the open
 | SDL game controllers | XAM's controller input, exposed through `love.joystick` with the gamepad API |
 | PhysFS | `game:\game\` (read-only data) overlaid by `game:\save\` |
 | FreeType | stb_truetype glyph atlases |
+| Lovely (mod loader) | `src/runtime/lovely.cpp`: Lovely 0.10.0's patch rules (pattern, regex with its own Rust-syntax engine in `lovely_regex.cpp`, copy, module, vars) applied as each file loads; Steamodded's FFI nativefs replaced by `src/lua/nativefs.lua` |
 
 The same runtime also builds for Linux with an offscreen OpenGL or Vulkan
 backend. That build is how the port is developed and tested without a
 console: it runs the real game, scripted controller input drives it, and it
 writes screenshots (see [HOST_TESTING.md](HOST_TESTING.md)). Xenia doesn't
 run xSDK titles. [ARCHITECTURE.md](ARCHITECTURE.md) has the details.
+
+Mods: with a `Mods` folder holding Lovely patches, the runtime patches the
+game's files as Lovely does on PC (checked byte for byte against a reference
+patcher with Steamodded, JokerDisplay and Lost Edition), skips the class flattening (mods replace
+base classes' methods later), and keeps the native cursor collision and
+particles only while the code they replace is unchanged. ImageData decoded
+from a file lets its pixels go once it becomes an Image, and mod sounds made
+from the same bytes share one copy; long ones stream.
 
 The first versions were built with Microsoft's Xbox 360 XDK and Direct3D 9;
 that build is no longer maintained ([BUILDING_XDK.md](BUILDING_XDK.md), and
@@ -120,6 +129,9 @@ return {
                             -- the console's GPU can't always keep up)
     B360_RENDER_THREAD = false, -- draw on the game's thread
     B360_LUA_LARGE_PAGES = false, -- Lua's small objects in 4 KB pages, not 64 KB
+    B360_MODS = false,      -- ignore the Mods folder
+    B360_LOVELY_DUMP = true, -- write every file Lovely patches, before and
+                            -- after, to Mods\lovely\game-dump and Mods\lovely\dump
 }
 ```
 
@@ -138,6 +150,7 @@ dashboard. The addresses are the XEX's: the build's link map
 | `game\` | game files from your Balatro.exe (unpacked on the first start, or `tools/prepare_game.py`) |
 | `save\` | profiles and settings (same format as the PC version, so PC saves can be copied over) |
 | `cache\` | the shaders compiled on the first start (delete it after updating the game) |
+| `Mods\` | Lovely / Steamodded mods, one folder each (optional) |
 | `b360.log` | runtime log; please include it in bug reports |
 | `default.log` | the SDK's own log (start-up, exit, shader compiles) |
 

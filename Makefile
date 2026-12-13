@@ -92,7 +92,7 @@ $(OUT)/b360-shadertool: $(OUT)/src/tools/shadertool.o $(OUT)/src/gfx/shader_tran
 src/runtime/embedded_lua.h: $(wildcard src/lua/*.lua) tools/embed_lua.py
 	python3 tools/embed_lua.py
 
-$(OUT)/src/runtime/runtime.o: src/runtime/embedded_lua.h
+$(OUT)/src/runtime/runtime.o $(OUT)/src/runtime/lovely.o: src/runtime/embedded_lua.h
 
 # Lua (and LuaBitOp) are compiled as C++ so Lua errors unwind C++ frames.
 $(OUT)/third_party/lua/%.o: third_party/lua/%.c

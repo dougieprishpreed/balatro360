@@ -56,7 +56,7 @@ void Font::ensure() {
     if (loaded) return;
     loaded = true;
     double t0 = plat::getTime();
-    if (!fs::read(name, ttf) || ttf.empty()) {
+    if (ttf.empty() && (!fs::read(name, ttf) || ttf.empty())) {
         plat::log("[font] could not read %s", name.c_str());
         return;
     }

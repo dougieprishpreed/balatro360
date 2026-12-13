@@ -6,6 +6,7 @@
 #include "modules.h"
 #include "font.h"
 #include "filesystem.h"
+#include "data_objects.h"
 #include "pacing.h"
 #include "../gfx/device.h"
 #include "../gfx/shader_translate.h"
@@ -1036,13 +1037,28 @@ const luaL_Reg kTextMethods[] = {
     {"getFont", tx_getFont}, {"setFont", tx_setFont}, {NULL, NULL}};
 
 // ------------------------------------------------------- Lua: constructors
+// newImage(path | FileData | ImageData [, settings])
 int w_newImage(lua_State* L) {
-    std::string path = luax_checkstring(L, 1);
-    std::vector<u8> data;
-    if (!fs::read(path, data)) return luaL_error(L, "Could not open file %s. Does not exist.", path.c_str());
     int w = 0, h = 0, comp = 0;
-    u8* pixels = stbi_load_from_memory(&data[0], (int)data.size(), &w, &h, &comp, 4);
-    if (!pixels) return luaL_error(L, "Could not decode image %s: %s", path.c_str(), stbi_failure_reason());
+    u8* pixels = NULL;
+    Ref<ImageData> given((ImageData*)luax_toobject(L, 1, "ImageData"));
+    if (given.get()) {
+        if (!given->pixels()) return luaL_error(L, "Could not decode image %s again", given->sourceName.c_str());
+        w = given->w;
+        h = given->h;
+    } else {
+        const std::vector<u8>* bytes = NULL;
+        std::vector<u8> file;
+        std::string path;
+        if (!toFileBytes(L, 1, bytes, path)) {
+            path = luax_checkstring(L, 1);
+            if (!fs::read(path, file) || file.empty())
+                return luaL_error(L, "Could not open file %s. Does not exist.", path.c_str());
+            bytes = &file;
+        }
+        if (!bytes->empty()) pixels = stbi_load_from_memory(&(*bytes)[0], (int)bytes->size(), &w, &h, &comp, 4);
+        if (!pixels) return luaL_error(L, "Could not decode image %s: %s", path.c_str(), stbi_failure_reason());
+    }
     bool mipmaps = false;
     float dpi = 1;
     if (lua_istable(L, 2)) {
@@ -1057,8 +1073,8 @@ int w_newImage(lua_State* L) {
     img->ph = h;
     img->dpi = dpi;
     img->mipmaps = mipmaps;
-    img->tex = g_dev->createTexture(w, h, pixels, mipmaps);
-    stbi_image_free(pixels);
+    img->tex = g_dev->createTexture(w, h, pixels ? pixels : &given->px[0], mipmaps);
+    if (pixels) stbi_image_free(pixels);
     if (!img->tex) {
         // Out of graphics memory, most likely: an error screen, not a crash.
         img->release();
@@ -1066,6 +1082,9 @@ int w_newImage(lua_State* L) {
                           g_textureMemory / (1024.0 * 1024.0));
     }
     img->counted();
+    // The texture has its own copy now (createTexture copies or uploads it
+    // before returning).
+    if (given.get()) given->compact();
     g_dev->setTextureParams(img->tex, g_defaultMin, g_defaultMag, gfx::WRAP_CLAMP, gfx::WRAP_CLAMP);
     luax_pushobject(L, "Image", img);
     img->release();
@@ -1148,9 +1167,24 @@ int w_newShader(lua_State* L) {
     return 1;
 }
 
+// validateShader(gles, code...): true. Shaders are translated and compiled
+// once, by newShader; one that fails there is drawn with the default shader
+// (and logged), so checking twice would only double the compile time.
+int w_validateShader(lua_State* L) {
+    luaL_checkany(L, 2);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 int w_newFont(lua_State* L) {
     Font* f;
-    if (lua_type(L, 1) == LUA_TSTRING) {
+    const std::vector<u8>* bytes = NULL;
+    std::string fileName;
+    if (toFileBytes(L, 1, bytes, fileName)) {
+        // newFont(FileData, size): a mod's font
+        f = new Font(g_dev, fileName, (float)luaL_optnumber(L, 2, 12), g_defaultMin, g_defaultMag);
+        f->setSourceData(*bytes);
+    } else if (lua_type(L, 1) == LUA_TSTRING) {
         std::string path = luax_checkstring(L, 1);
         float size = (float)luaL_optnumber(L, 2, 12);
         f = loadFont(L, path, size);
@@ -2128,7 +2162,8 @@ int w_getSystemLimits(lua_State* L) {
 
 const luaL_Reg kFuncs[] = {
     {"newImage", w_newImage}, {"newCanvas", w_newCanvas}, {"newQuad", w_newQuad},
-    {"newShader", w_newShader}, {"newFont", w_newFont}, {"setNewFont", w_setNewFont},
+    {"newShader", w_newShader}, {"validateShader", w_validateShader}, {"newFont", w_newFont},
+    {"setNewFont", w_setNewFont},
     {"newText", w_newText}, {"newVideo", w_newVideo}, {"setFont", w_setFont}, {"getFont", w_getFont},
     {"setColor", w_setColor}, {"getColor", w_getColor}, {"setBackgroundColor", w_setBackgroundColor},
     {"getBackgroundColor", w_getBackgroundColor}, {"setShader", w_setShader}, {"getShader", w_getShader},

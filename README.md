@@ -73,6 +73,28 @@ return {
 
 Keep only the lines you want.
 
+## Mods
+
+Balatro360 loads Lovely and Steamodded mods, like Balatro on PC. Make a
+folder called `Mods` in the `balatro360` folder (beside `default.xex`) and
+copy each mod's folder into it, unzipped:
+
+```
+balatro360\Mods\Steamodded-...\
+balatro360\Mods\JokerDisplay-...\
+```
+
+Lovely itself is built in: don't copy Lovely's `version.dll`. Most Steamodded
+mods need Steamodded in the folder too. Tested with Steamodded 26.1002.0,
+Lost Edition 1.2.2 and JokerDisplay 2.0.9.
+
+* The first start with mods is slower: the console applies every mod's
+  changes to the game while it loads.
+* Mods use memory the console doesn't have much of. Big content mods may
+  not fit; start with one or two.
+* To play without mods, rename the `Mods` folder, or add
+  `B360_MODS = false,` to `b360_config.lua`.
+
 ## Problems?
 
 * **"Balatro360 needs your own copy of Balatro."** `Balatro.exe` isn't beside

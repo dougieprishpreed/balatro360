@@ -330,6 +330,20 @@ local function fnv1a(s)
 	return h
 end
 
+-- A game file as it was loaded: with mods, Lovely's patches applied
+-- (lovely.cpp). The native versions below check the code they replace in
+-- this, so a mod's patch to it keeps the game's own.
+local function game_source(file)
+	local patched = love.filesystem._b360_patchedSource
+	if patched then return patched(file) end
+	return love.filesystem.read(file)
+end
+
+-- Mods (Lovely, Steamodded) are loaded.
+local function modded()
+	return package.preload.lovely ~= nil
+end
+
 -- Particle systems (engine/particles.lua) move and draw every particle in
 -- Lua each frame: a Planet pack's sky keeps ~200 alive, ~15% of that screen's
 -- work. Spawning stays the game's (it draws on math.random); moving and
@@ -341,7 +355,7 @@ hooks["engine/particles"] = function()
 	local graphics = love.graphics
 	if type(Particles) ~= "table" or not graphics._b360_particlesMove or type(bit) ~= "table" then return end
 	if config().B360_NATIVE_PARTICLES == false then return end
-	local source = love.filesystem.read("engine/particles.lua")
+	local source = game_source("engine/particles.lua")
 	if not source or fnv1a(source) ~= PARTICLES_FNV then
 		print("[b360] particles: the game's own (engine/particles.lua isn't the one this runtime knows)")
 		return
@@ -385,18 +399,22 @@ end
 -- Node:collides_with_point and the point helpers it calls go to
 -- love._b360_collidesWithPoint (l_accel.cpp), the same arithmetic in C++.
 -- UIElement's own calls Node.collides_with_point; flatten_classes copies it
--- into the subclasses. Only for the files it was written against.
-local NODE_FNV, POINT_HELPERS_FNV = 2392915978, 2754489206
+-- into the subclasses. Only for the functions it was written against
+-- (Node:collides_with_point up to the next function, and the helpers).
+local COLLIDES_FNV, POINT_HELPERS_FNV = 2519979600, 2754489206
 hooks["engine/node"] = function()
 	local collides = love._b360_collidesWithPoint
 	if type(Node) ~= "table" or not collides or type(bit) ~= "table" then return end
 	if config().B360_NATIVE_COLLISION == false then return end
-	local node = love.filesystem.read("engine/node.lua")
-	local misc = love.filesystem.read("functions/misc_functions.lua") or ""
+	local node = game_source("engine/node.lua") or ""
+	local n1 = node:find("function Node:collides_with_point(", 1, true)
+	local n2 = n1 and node:find("\nfunction ", n1 + 1, true)
+	local misc = game_source("functions/misc_functions.lua") or ""
 	local a = misc:find("function point_translate(", 1, true)
 	local z = misc:find("function lighten(", 1, true)
-	if not node or fnv1a(node) ~= NODE_FNV or not a or not z or fnv1a(misc:sub(a, z - 1)) ~= POINT_HELPERS_FNV then
-		print("[b360] cursor collision: the game's own (engine/node.lua isn't the one this runtime knows)")
+	if not n1 or not n2 or fnv1a(node:sub(n1, n2 - 1)) ~= COLLIDES_FNV or not a or not z
+		or fnv1a(misc:sub(a, z - 1)) ~= POINT_HELPERS_FNV then
+		print("[b360] cursor collision: the game's own (Node:collides_with_point isn't the one this runtime knows)")
 		return
 	end
 	Node.collides_with_point = collides
@@ -482,11 +500,25 @@ local function install_shader_hooks(cfg)
 	local graphics = love.graphics
 	local half_res = cfg.B360_HALF_RES_BACKGROUND ~= false and graphics._b360_setHalfResolution
 	local bloom = cfg.B360_CRT_BLOOM ~= "original"
+	-- Steamodded patches each game shader with lovely.apply_patches and
+	-- passes newShader the patched code: note which file each code is.
+	local shader_file = {}
+	local ok, lovely = pcall(require, "lovely")
+	if ok and type(lovely) == "table" and type(lovely.apply_patches) == "function" then
+		local apply = lovely.apply_patches
+		lovely.apply_patches = function(name, code, ...)
+			local r, err = apply(name, code, ...)
+			if type(name) == "string" and type(r) == "string" and (name == "CRT.fs" or HALF_RES_SHADERS[name]) then
+				shader_file[r] = name
+			end
+			return r, err
+		end
+	end
 	local new_shader = graphics.newShader
 	graphics.newShader = function(code, ...)
-		local file = type(code) == "string" and not code:find("\n") and code:match("([^/]+)$")
+		local file = type(code) == "string" and (shader_file[code] or not code:find("\n") and code:match("([^/]+)$"))
 		if file == "CRT.fs" and bloom then
-			local source = love.filesystem.read(code)
+			local source = shader_file[code] and code or love.filesystem.read(code)
 			local patched = source and fast_bloom(source)
 			if patched then
 				code = patched
@@ -525,8 +557,47 @@ end
 
 -- Called by boot.lua after main.lua (and every module it requires) loaded.
 function love._b360_postmain()
-	local copied, n = flatten_classes()
-	print(string.format("[b360] flattened %d methods into %d classes", copied or 0, n or 0))
+	if modded() then
+		-- Mods replace base classes' methods after this point; copies in the
+		-- subclasses would hide those changes.
+		print("[b360] mods loaded: class methods left unflattened")
+		-- Steamodded opens and closes the credits overlay while the splash
+		-- screen is prepared, which leaves the cursor's place before it (the
+		-- corner, as the pad isn't in use yet) on the base layer. The first
+		-- button press then put the cursor there instead of on PLAY, and A did
+		-- nothing until the D-pad picked a button. The main menu snaps to PLAY
+		-- itself, so a context left behind on the base layer goes.
+		if type(set_main_menu_UI) == "function" then
+			local orig_menu = set_main_menu_UI
+			set_main_menu_UI = function(...)
+				local c = G and G.CONTROLLER
+				if c and c.cursor_context and c.cursor_context.layer == 1 then
+					c.cursor_context.stack = {}
+				end
+				return orig_menu(...)
+			end
+		end
+		-- Mods add screens that don't put the cursor on a button (Lost
+		-- Edition's intro). On PC the mouse is somewhere on the screen; here
+		-- the cursor sits in the top-left corner, so the D-pad measured
+		-- directions from there and Down didn't reach a button below the
+		-- middle. With nothing focused, directions count from the centre.
+		if Controller and type(Controller.update_focus) == "function" then
+			local orig_focus = Controller.update_focus
+			Controller.update_focus = function(self, dir, ...)
+				if dir and self.HID.controller and not self.focused.target
+						and not (self.hovering.target and self.hovering.target.states.focus.can)
+						and G.CURSOR and G.ROOM then
+					G.CURSOR.T.x = G.ROOM.T.x + G.ROOM.T.w / 2
+					G.CURSOR.T.y = G.ROOM.T.y + G.ROOM.T.h / 2
+				end
+				return orig_focus(self, dir, ...)
+			end
+		end
+	else
+		local copied, n = flatten_classes()
+		print(string.format("[b360] flattened %d methods into %d classes", copied or 0, n or 0))
+	end
 	local cfg = config()
 	if type(cfg.B360_SAFE_AREA) == "number" and love.graphics._b360_setSafeArea then
 		love.graphics._b360_setSafeArea(cfg.B360_SAFE_AREA)

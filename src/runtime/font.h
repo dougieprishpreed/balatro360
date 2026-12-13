@@ -40,6 +40,8 @@ public:
     ~Font();
 
     bool valid() { ensure(); return ok; }
+    // The .ttf's bytes, for a font made from a FileData (not read from path).
+    void setSourceData(const std::vector<u8>& bytes) { ttf = bytes; }
 
     float getHeight() { ensure(); return (float)height; }
     float getAscent() { ensure(); return (float)ascent; }

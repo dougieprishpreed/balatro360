@@ -1,6 +1,7 @@
 // Small love modules: keyboard, mouse, touch, window, system, math, data.
 #include "modules.h"
 #include "event.h"
+#include "data_objects.h"
 
 #include "miniz.h"
 
@@ -410,10 +411,11 @@ int d_decompress(lua_State* L) {
     return 1;
 }
 
-const luaL_Reg kData[] = {{"compress", d_compress}, {"decompress", d_decompress}, {NULL, NULL}};
+const luaL_Reg kData[] = {
+    {"compress", d_compress}, {"decompress", d_decompress}, {"newFileData", w_newFileData}, {NULL, NULL}};
 
-const luaL_Reg kSound[] = {{NULL, NULL}};
-const luaL_Reg kImage[] = {{NULL, NULL}};
+const luaL_Reg kSound[] = {{"newDecoder", w_newDecoder}, {NULL, NULL}};
+const luaL_Reg kImage[] = {{"newImageData", w_newImageData}, {NULL, NULL}};
 
 }  // namespace
 
