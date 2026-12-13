@@ -15,11 +15,22 @@
 // footprint: Balatro walks ~600 objects of ~10 small tables each every frame,
 // more than the console's 1 MB L2 holds, and frames got slower the longer the
 // game ran (a second run started as slow as the first one ended).
+//
+// On the console the slabs' regions are in 64 KB pages: a memory miss there
+// costs ~200 ns against ~316 ns in newlib's 4 KB pages (measured on hardware
+// for the other xSDK ports), and a TLB entry covers 16 times as much of the
+// heap that every frame walks. b360_config.lua's B360_LUA_LARGE_PAGES = false
+// keeps them in malloc's 4 KB pages, for comparing.
 #include "modules.h"
+#include "filesystem.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
+
+#ifdef __XSDK__
+#include <xsdk/kernel.h>
+#endif
 
 // 0: the C library's allocator; 1: the old last-in-first-out pool; 2: slabs.
 // 64-bit LuaJIT (host builds only) insists on its own allocator.
@@ -37,6 +48,43 @@ namespace {
 enum { GRAIN = 8, MAX_SMALL = 256, CLASSES = MAX_SMALL / GRAIN };
 
 size_t sizeClass(size_t size) { return (size + GRAIN - 1) / GRAIN; }   // 1..CLASSES
+
+#ifdef __XSDK__
+// Read once, before the first Lua state (fs is up by then), as
+// l_graphics.cpp reads B360_RENDER_THREAD.
+bool largePagesWanted() {
+    static int wanted = -1;
+    if (wanted < 0) {
+        wanted = 1;
+        std::string cfg;
+        if (fs::read("b360_config.lua", cfg)) {
+            size_t at = cfg.find("B360_LUA_LARGE_PAGES");
+            if (at != std::string::npos) {
+                size_t end = cfg.find_first_of(",\n}", at);
+                std::string setting = cfg.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                if (setting.find("false") != std::string::npos) wanted = 0;
+            }
+        }
+        plat::log(wanted ? "[lua] heap slabs in 64 KB pages" : "[lua] heap slabs in 4 KB pages (B360_LUA_LARGE_PAGES)");
+    }
+    return wanted == 1;
+}
+
+// A region in 64 KB pages (aligned to them), or NULL.
+char* largeRegion(size_t bytes) {
+    void* base = NULL;
+    uint32_t size = (uint32_t)bytes;
+    if (!NT_SUCCESS(NtAllocateVirtualMemory(&base, &size, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES,
+                                            PAGE_READWRITE, 0)))
+        return NULL;
+    return (char*)base;
+}
+
+void freeLargeRegion(void* p) {
+    uint32_t size = 0;
+    NtFreeVirtualMemory(&p, &size, MEM_RELEASE, 0);
+}
+#endif
 
 class LifoPool {
 public:
@@ -93,7 +141,15 @@ public:
 
     SlabPool() : empty(NULL), regionNext(NULL), regionEnd(NULL) { memset(partial, 0, sizeof(partial)); }
     ~SlabPool() {
-        for (size_t i = 0; i < regions.size(); ++i) free(regions[i]);
+        for (size_t i = 0; i < regions.size(); ++i) {
+#ifdef __XSDK__
+            if (regionLarge[i]) {
+                freeLargeRegion(regions[i]);
+                continue;
+            }
+#endif
+            free(regions[i]);
+        }
     }
 
     void* allocSmall(size_t c) {
@@ -143,6 +199,7 @@ private:
     char* regionNext;
     char* regionEnd;
     std::vector<void*> regions;
+    std::vector<bool> regionLarge;   // in 64 KB pages, not from malloc
 
     // Lists stay sorted by address, so their head is the lowest slab.
     static void insert(Slab*& head, Slab* s) {
@@ -176,9 +233,23 @@ private:
             if (regionNext == regionEnd) {
                 // Slabs are aligned to their size, so a block's slab is its
                 // address rounded down.
-                char* raw = (char*)malloc((size_t)REGION_SLABS * SLAB + SLAB);
+                char* raw = NULL;
+                bool large = false;
+#ifdef __XSDK__
+                if (largePagesWanted()) {
+                    raw = largeRegion((size_t)REGION_SLABS * SLAB);
+                    large = raw != NULL;
+                    static bool logged = false;
+                    if (!large && !logged) {
+                        logged = true;
+                        plat::log("[lua] no 64 KB pages for a heap region: malloc's 4 KB pages instead");
+                    }
+                }
+#endif
+                if (!raw) raw = (char*)malloc((size_t)REGION_SLABS * SLAB + SLAB);
                 if (!raw) return NULL;
                 regions.push_back(raw);
+                regionLarge.push_back(large);
                 regionNext = (char*)(((size_t)raw + SLAB - 1) & ~(size_t)(SLAB - 1));
                 regionEnd = regionNext + (size_t)REGION_SLABS * SLAB;
             }

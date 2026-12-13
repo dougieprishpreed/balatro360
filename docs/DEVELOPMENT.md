@@ -119,10 +119,16 @@ return {
                             -- (experimental: 60 a second, a frame late, and
                             -- the console's GPU can't always keep up)
     B360_RENDER_THREAD = false, -- draw on the game's thread
+    B360_LUA_LARGE_PAGES = false, -- Lua's small objects in 4 KB pages, not 64 KB
 }
 ```
 
 `b360.log` also notes every switch between 60 and 30 fps (`[pace]` lines).
+
+If the runtime crashes on the console, `b360.log` and `default.log` end with `fault:` lines
+(the code address, registers and the calling frames) and the console goes back to the
+dashboard. The addresses are the XEX's: the build's link map
+(`<build>/cmake/balatro360.map`) names the functions.
 
 ## Files on the console
 

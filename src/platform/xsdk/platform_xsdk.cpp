@@ -185,6 +185,33 @@ void log(const char* fmt, ...) {
     if (!g_logRun) flushLog();
 }
 
+// For the fault handler (main_xsdk.cpp): the lines waiting for the writer
+// thread, then this one, straight to b360.log. Locks are only tried (the
+// faulting thread may hold one) and nothing is allocated or freed (the fault
+// may be inside malloc).
+void logEmergency(const char* line) {
+    if (g_logFile < 0) return;
+    if (pthread_mutex_trylock(&g_logFileLock) == 0) {
+        if (pthread_mutex_trylock(&g_logLock) == 0) {
+            size_t done = 0;
+            while (done < g_logPending.size()) {
+                ssize_t n = write(g_logFile, g_logPending.data() + done, g_logPending.size() - done);
+                if (n <= 0) break;
+                done += (size_t)n;
+            }
+            g_logPending.clear();
+            pthread_mutex_unlock(&g_logLock);
+        }
+        pthread_mutex_unlock(&g_logFileLock);
+    }
+    char buf[300];
+    int n = snprintf(buf, sizeof(buf) - 2, "[%8.3f] %s", getTime(), line);
+    if (n < 0 || n > (int)sizeof(buf) - 3) n = (int)strlen(buf);
+    buf[n++] = '\r';
+    buf[n++] = '\n';
+    if (write(g_logFile, buf, (size_t)n) > 0) fsync(g_logFile);
+}
+
 void fatal(const char* msg) {
     log("FATAL: %s", msg);
     // Also in xSDK's own log (default.log), which is written at once.
