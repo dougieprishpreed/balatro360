@@ -173,10 +173,30 @@ function nativefs.newFile(name)
     return setmetatable({ _name = name, _mode = 'c', _bufferSize = 0, _bufferMode = 'none' }, File)
 end
 
+-- Whole files read as FileData, shared while in use: Lost Edition registers
+-- its 10.7 MB music file under six sound keys, and Steamodded reads it for
+-- each (FileData can't be changed, so one copy serves all). Keyed by path,
+-- size and time, so a file written since is read again.
+local dataCache = setmetatable({}, {__mode = 'v'})
+
+local function readData(name)
+    local path = resolve(name)
+    local t, size, modtime = raw.info(path)
+    if t ~= 'file' then return nil, "Could not open " .. name .. " in mode r" end
+    local key = path .. '\0' .. tostring(size) .. '\0' .. tostring(modtime)
+    local d = dataCache[key]
+    if not d then
+        d = raw.readData(path, name)
+        if not d then return nil, "Could not open " .. name .. " in mode r" end
+        dataCache[key] = d
+    end
+    return d, d:getSize()
+end
+
 function nativefs.newFileData(filepath)
-    local data = raw.read(resolve(filepath))
-    if not data then return nil, "Could not open " .. filepath .. " in mode r" end
-    return love.filesystem.newFileData(data, filepath)
+    local d, err = readData(filepath)
+    if not d then return nil, err end
+    return d
 end
 
 -- Folders only: love.filesystem.mount maps them into the game's file tree.
@@ -199,6 +219,7 @@ function nativefs.read(containerOrName, nameOrSize, sizeOrNil)
     else
         container, name, size = containerOrName, nameOrSize, 'all'
     end
+    if container == 'data' and size == 'all' then return readData(name) end
     local data = raw.read(resolve(name))
     if not data then return nil, "Could not open " .. name .. " in mode r" end
     if size ~= 'all' and size < #data then data = data:sub(1, size) end

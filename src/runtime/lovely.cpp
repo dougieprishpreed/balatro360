@@ -9,6 +9,7 @@
 #include "lovely.h"
 #include "lovely_regex.h"
 #include "filesystem.h"
+#include "data_objects.h"
 #include "embedded_lua.h"
 
 #include <stdlib.h>
@@ -1523,6 +1524,24 @@ int nfs_read(lua_State* L) {
     return 1;
 }
 
+// readData(path, name): the file as a FileData, read straight into it (no Lua
+// string copy: Lost Edition's music is 10.7 MB).
+int nfs_readData(lua_State* L) {
+    FileData* f = new FileData;
+    if (!plat::fileRead(luaL_checkstring(L, 1), f->bytes)) {
+        f->release();
+        lua_pushnil(L);
+        return 1;
+    }
+    f->name = luaL_optstring(L, 2, luaL_checkstring(L, 1));
+    if (f->bytes.size() >= 4u << 20)
+        plat::log("[lovely] read %s (%.1f MB), %.0f MB free", f->name.c_str(), f->bytes.size() / 1048576.0,
+                  plat::freeMemoryMB());
+    luax_pushobject(L, "FileData", f);
+    f->release();
+    return 1;
+}
+
 int nfs_write(lua_State* L) {
     size_t len = 0;
     std::string path = luaL_checkstring(L, 1);
@@ -1589,7 +1608,7 @@ int l_patchedSource(lua_State* L) {
 int openNfs(lua_State* L) {
     static const luaL_Reg fns[] = {{"read", nfs_read},   {"write", nfs_write},   {"info", nfs_info},
                                    {"list", nfs_list},   {"mkdir", nfs_mkdir},   {"remove", nfs_remove},
-                                   {"cwd", nfs_cwd},     {NULL, NULL}};
+                                   {"cwd", nfs_cwd},     {"readData", nfs_readData}, {NULL, NULL}};
     lua_newtable(L);
     for (const luaL_Reg* f = fns; f->name; ++f) {
         lua_pushcfunction(L, f->func);
