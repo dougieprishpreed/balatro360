@@ -24,7 +24,9 @@
 #include <vulkan/vulkan.h>
 #ifdef __XSDK__
 #include <vulkan4xenon.h>
+#include <xsdk/display.h>
 #include <xsdk/present.h>
+#include <stdio.h>
 #endif
 
 #include <algorithm>
@@ -242,6 +244,20 @@ public:
     virtual bool init(int width, int height) {
         w = width;
         h = height;
+#if defined(__XSDK__) && defined(XSDK_DISPLAY_HAS_INTERLACE_VARIANT)
+        // A console test hook for 1080i/480i: interlace.txt beside the XEX
+        // holds one number (0x22, say) choosing how xsdk scales 1280x720 onto
+        // an interlaced output. Read before anything opens the display.
+        if (FILE* f = fopen("game:/interlace.txt", "rb")) {
+            char text[32] = {0};
+            size_t n = fread(text, 1, sizeof text - 1, f);
+            fclose(f);
+            text[n] = 0;
+            unsigned long variant = strtoul(text, NULL, 0);
+            xsdk_display_interlace_variant((uint32_t)variant);
+            plat::log("[vk] interlace.txt: interlaced scaling variant 0x%lx", variant);
+        }
+#endif
         if (!createInstance() || !pickDevice() || !createDevice()) return false;
 #ifdef __XSDK__
         // vulkan4xenon compiles SPIR-V on the console the first time it sees

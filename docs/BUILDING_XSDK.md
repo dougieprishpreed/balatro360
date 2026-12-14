@@ -51,6 +51,18 @@ takes. The pins are in `bootstrap.sh`; `tools/xsdk/verify_deps.py` stops a
 build from checkouts at other revisions (`B360_ANY_DEPS=1` lets one through,
 for trying newer heads).
 
+Local fixes to a dependency live in `tools/xsdk/patches/<name>/*.patch`;
+bootstrap applies them in order as commits on the pin, and `verify_deps.py`
+accepts the pin with exactly those patches (compared by patch ID). xsdk has
+one: 1280x720 scaled onto interlaced outputs (1080i, 480i), from clover360,
+where the stock SDK keeps the kernel's 640x480 and vulkan4xenon's swapchain
+fails. Progressive outputs write the same display registers as before.
+For trying the alternatives on a console, `interlace.txt` beside
+`default.xex` holds one number (such as `0x22`) passed to
+`xsdk_display_interlace_variant`: 0x1/0x2 count a field's or the frame's
+lines in the vertical factor; 0x10/0x20/0x30 start the bottom field at the
+kernel's offset, one line below the top, or with the top.
+
 ## 2. Build the XEX
 
 ```

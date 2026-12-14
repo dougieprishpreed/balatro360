@@ -47,6 +47,16 @@ if [ -n "$COMMIT" ] && [ -n "$(git -C "$ROOT" status --porcelain --untracked-fil
 fi
 DATE="$(git -C "$ROOT" log -1 --format=%cI 2>/dev/null || true)"
 
+# CMake reads the toolchain file only on the first configure, and keeps
+# what it set (linker script, libxsdk.a, include paths) in the cache: with
+# XSDK pointed at another checkout it still built against the old SDK while
+# the log named the new one. Configure afresh when the cached linker script
+# isn't this XSDK's.
+CACHE="$OUT/cmake/CMakeCache.txt"
+if [ -f "$CACHE" ] && ! grep -q "^CMAKE_EXE_LINKER_FLAGS:STRING=.*-T $XSDK/src/xsdk.ld" "$CACHE"; then
+  echo "build.sh: the CMake cache was made with another xsdk; configuring again"
+  rm -rf "$CACHE" "$OUT/cmake/CMakeFiles"
+fi
 cmake -S "$ROOT/build/xsdk" -B "$OUT/cmake" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XSDK_TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release \
   -DVULKAN4XENON="$VULKAN4XENON" -DGLSLANG_XENON="$GLSLANG_XENON" -DB360_LUAJIT= "${LUA_OPT[@]}" \

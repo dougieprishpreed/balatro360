@@ -4,7 +4,9 @@
     verify_deps.py xsdk=$XSDK vulkan4xenon=$VULKAN4XENON glslang-xenon=$GLSLANG_XENON luajit=$LUAJIT
 
 A checkout at another revision (or with local changes) fails the build, so a
-binary always comes from known sources. B360_ANY_DEPS=1 lets it through with
+binary always comes from known sources. A dependency with patches in
+tools/xsdk/patches/<name>/ must be the pin with exactly those patches
+committed on it, in order (bootstrap.sh applies them), compared by patch ID. B360_ANY_DEPS=1 lets it through with
 a warning, for trying newer heads.
 """
 
@@ -30,6 +32,16 @@ def git(path, *args):
     return subprocess.run(["git", "-C", path, *args], capture_output=True, text=True).stdout.strip()
 
 
+def patch_id(text):
+    out = subprocess.run(["git", "patch-id", "--stable"], input=text, capture_output=True, text=True).stdout
+    return out.split()[0] if out.split() else ""
+
+
+def patches(name):
+    folder = Path(__file__).parent / "patches" / name
+    return sorted(folder.glob("*.patch")) if folder.is_dir() else []
+
+
 def main():
     wanted = pins()
     problems = []
@@ -37,14 +49,24 @@ def main():
         name, _, path = arg.partition("=")
         if name not in wanted:
             sys.exit(f"verify_deps: no pin for {name}")
+        queue = patches(name)
         head = git(path, "rev-parse", "HEAD")
+        base = git(path, "rev-parse", f"HEAD~{len(queue)}") if queue else head
         dirty = git(path, "status", "--porcelain", "--untracked-files=no")
-        if head != wanted[name]:
-            problems.append(f"{name} is at {head[:12] or 'nothing'}, the pin is {wanted[name][:12]} ({path})")
+        applied = []
+        if queue and base == wanted[name]:
+            commits = git(path, "rev-list", "--reverse", f"{base}..HEAD").split()
+            applied = [patch_id(git(path, "show", "--format=", c) + "\n") for c in commits]
+        if base != wanted[name]:
+            what = f"the pin {wanted[name][:12]}" + (f" with {len(queue)} patch(es)" if queue else "")
+            problems.append(f"{name} is at {head[:12] or 'nothing'}, not {what} ({path})")
+        elif queue and applied != [patch_id(p.read_text()) for p in queue]:
+            problems.append(f"{name}'s commits on the pin aren't tools/xsdk/patches/{name} ({path})")
         elif dirty:
             problems.append(f"{name} has local changes ({path})")
         else:
-            print(f"verify_deps: {name} {head[:12]}")
+            extra = f" + {len(queue)} patch(es)" if queue else ""
+            print(f"verify_deps: {name} {base[:12]}{extra}")
     if problems:
         for problem in problems:
             print(f"verify_deps: {problem}", file=sys.stderr)

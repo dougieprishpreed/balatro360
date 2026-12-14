@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: clover360 <clover360@localhost>
+Date: Sun, 13 Dec 2026 18:25:39 -0500
+Subject: [PATCH] Scale 1280x720 onto interlaced outputs (1080i, 480i)
+
+XSDK_DISPLAY_720P kept the kernel's 640x480 on an interlaced output, so a title that needs 1280x720 (vulkan4xenon's
+swapchain) failed there and went back to the dashboard. The display now scales 1280x720 there too, following the
+kernel's own scaling of its 640x480 surface on that output: the lines its vertical factor counts (a field's or the
+frame's) and its bottom field's start (0x65DC) against its top's. The kernel's interlace set-up is left as it is.
+Progressive outputs read and write exactly the registers they did before. xsdk_display_interlace_variant forces the
+alternatives for trying on a console; the log gives the kernel's values and the SDK's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ TODO.md                |  16 +++--
+ docs/GUIDE.md          |   4 +-
+ docs/PARITY.md         |   2 +-
+ include/xsdk/display.h |  20 ++++++-
+ src/display.c          | 130 +++++++++++++++++++++++++++++++++++++----
+ src/gpu_private.h      |   4 +-
+ 6 files changed, 154 insertions(+), 22 deletions(-)
+
+diff --git a/TODO.md b/TODO.md
+index 770a2fc..aefc36c 100644
+--- a/TODO.md
++++ b/TODO.md
+@@ -22,10 +22,14 @@ work begins.
+ - **A native TLS model.** `thread_local` uses GCC's emulated TLS over `KeTlsGetValue`. A GCC change that loads
+   `tls_ptr` from `0(r13)` first would reach static TLS directly, if emulated TLS proves too slow (SCOPE.md section
+   2.5).
+-- **720p on interlaced outputs (1080i, 480i).** `XSDK_DISPLAY_720P` keeps the kernel's 640x480 there, as scaling on an
+-  interlaced output isn't tried. Likely pieces: libxenon writes `AVIVO_D1MODE_DATA_FORMAT` 1 for interlaced modes
+-  (libxenon:drivers/xenos/xenos.c:391), and xenon-emu names a second vertical start phase, 0x65DC,
+-  `D1SCL_VERT_FILTER_INIT_BOT` (XenosRegisters.h:935).
++- **720p on interlaced outputs (1080i, 480i): written, not yet seen on a console.** `XSDK_DISPLAY_720P` scales
++  1280x720 there too, following the kernel's own scaling of its 640x480 surface on that output: the lines its vertical
++  factor counts (a field's or the frame's) and its bottom field's start (0x65DC, `D1SCL_VERT_FILTER_INIT_BOT` in
++  xenon-emu's XenosRegisters.h:935) against its top's. The kernel's interlace set-up (`AVIVO_D1MODE_DATA_FORMAT`,
++  libxenon:drivers/xenos/xenos.c:391) is left as it is. The log gives the kernel's values and the SDK's;
++  `xsdk_display_interlace_variant` forces the alternatives for a console to try. Progressive outputs write the same
++  registers as before. Not known yet: whether the scaler downscales 720 lines into a 480i field's 240 (4:3 letterbox:
++  960 into 240), and how the line counter, and so `xsdk_present_stats`'s late flips, runs on a field.
+ - **Mutexes holding their critical section.** A `pthread_mutex_t` is newlib's 32-bit word, which xsdk makes a pointer
+   to a critical section `malloc`ed on first lock (src/pthread.c, `mutex_section`). Keeping the critical section in the
+   mutex, with a newlib patch making `pthread_mutex_t` that big and every C++ library rebuilt again, would end two costs:
+@@ -50,8 +54,8 @@ work begins.
+     title's next swap would write (docs/HARDWARE.md, "The Guide, milestone 37"). Leaving through Xbox Home is fine. A
+     fix would have `xsdk_present_close` keep swapping its last frame until XAM's system command buffer is empty and
+     done, which XAM may not allow before the Guide closes; unexplored.
+-  - **On the kernel's display mode and interlaced outputs,** where xsdk doesn't scale the display, XAM's surface isn't
+-    shown, so the Guide still isn't; the log says so once.
++  - **On the kernel's display mode,** where xsdk doesn't scale the display, XAM's surface isn't shown, so the Guide
++    still isn't; the log says so once. On interlaced outputs it goes through the same scaling as 1080p, untried.
+ - **A sharper scaler filter at 1080p.** 1280x720 is scaled with the built-in 2-tap filter, the only setting that came
+   out whole. Every variant on the kernel's coefficient table scrambled the image, and 2 taps on the table wasn't tried.
+   More taps would mean loading our own coefficients through 0x6578 and 0x657C, in the layout AMD's
+diff --git a/docs/GUIDE.md b/docs/GUIDE.md
+index 659b96b..24c8984 100644
+--- a/docs/GUIDE.md
++++ b/docs/GUIDE.md
+@@ -53,8 +53,8 @@ The frame loop, as samples/hello runs it:
+ 4. `xsdk_present_end`.
+ 
+ `xsdk_present_begin` fails, `0xC00000B5`, when no buffer comes off screen in time: the GPU has hung, as it does on a
+-broken command (docs/PITFALLS.md). `XSDK_DISPLAY_720P` gives 1280x720, but the kernel's 640x480 on an interlaced
+-output, so a title draws at the size `xsdk_present_open` returns. While the Guide is open, XAM draws each frame under it
++broken command (docs/PITFALLS.md). `XSDK_DISPLAY_720P` gives 1280x720, on interlaced outputs
++too (TODO.md), but a title still draws at the size `xsdk_present_open` returns. While the Guide is open, XAM draws each frame under it
+ by itself, `xsdk_present_stats`'s `system_frames` counting them, and keeps Back from the title (docs/HARDWARE.md, "The
+ Guide, milestone 37"). `xsdk_present_stats` and `xsdk_gpu_stats` count flips, missed vblanks and the ring's waits, to
+ measure a title by. `display.h` is the display without the pacing, for a title that shows buffers itself.
+diff --git a/docs/PARITY.md b/docs/PARITY.md
+index 236bc21..961e76d 100644
+--- a/docs/PARITY.md
++++ b/docs/PARITY.md
+@@ -143,7 +143,7 @@ which implements what the games it runs need:
+ | 1280x720 letterboxed on a 4:3 screen | Yes | `xsdk_present_*`: 1280x960 front buffers, the frame on rows 128 to 847 between black bars, the title still drawing 1280x720 | `tests/test_scale.c`, forced on a widescreen screen; a 4:3 480p capture (docs/HARDWARE.md, "Letterboxing, milestone 54 step 5") | |
+ | 2 to 4 front buffers, paced to vblank, swap intervals | Yes | `xsdk_present_open` | `tests/test_pacing.c` | |
+ | Other modes: 1080p, 480p and the rest | No | `XSDK_DISPLAY_KERNEL` keeps the kernel's own | | |
+-| 720p on interlaced outputs, 480i and 1080i | No | the kernel's 640x480 there | | TODO.md |
++| 720p on interlaced outputs, 480i and 1080i | Written, untried | `XSDK_DISPLAY_720P`, following the kernel's scaling there | | TODO.md |
+ 
+ ## Text and UI
+ 
+diff --git a/include/xsdk/display.h b/include/xsdk/display.h
+index 0e307d0..3c4fd69 100644
+--- a/include/xsdk/display.h
++++ b/include/xsdk/display.h
+@@ -14,7 +14,7 @@ extern "C" {
+ 
+ typedef enum {
+ 	// 1280x720, which the display scales to the console's output, through xsdk_present between black bars where the
+-	// screen is 4:3; on an interlaced output, the kernel's mode instead.
++	// screen is 4:3. On an interlaced output (1080i, 480i) the scaling follows the kernel's own there.
+ 	XSDK_DISPLAY_720P,
+ 	// The kernel's own front buffer and scaling, 640x480 on the console tested.
+ 	XSDK_DISPLAY_KERNEL,
+@@ -25,6 +25,24 @@ NTSTATUS xsdk_display_open(XsdkDisplayMode mode, uint32_t *width, uint32_t *heig
+ // A test hook: has xsdk_present letterbox 1280x720 from the next open on any screen, as on a 4:3 one; on a
+ // widescreen screen the picture shows squashed.
+ void xsdk_display_force_letterbox(bool force);
++// How 1280x720 is scaled onto an interlaced output, from the next open; progressive outputs ignore it. 0 (the default)
++// follows the kernel's own scaling there; the other values are for trying the alternatives on a console, one of each
++// part OR'd together.
++enum {
++	// The lines the vertical scale factor counts: those of a field (half the output's) or of the whole frame.
++	XSDK_DISPLAY_INTERLACE_FIELD_LINES = 0x1,
++	XSDK_DISPLAY_INTERLACE_FRAME_LINES = 0x2,
++	XSDK_DISPLAY_INTERLACE_LINES_MASK = 0x3,
++	// The bottom field's start: the kernel's offset from the top field's scaled, one output line below the top, or the
++	// top's own.
++	XSDK_DISPLAY_INTERLACE_BOTTOM_KERNEL = 0x10,
++	XSDK_DISPLAY_INTERLACE_BOTTOM_HALF_LINE = 0x20,
++	XSDK_DISPLAY_INTERLACE_BOTTOM_SAME = 0x30,
++	XSDK_DISPLAY_INTERLACE_BOTTOM_MASK = 0x30,
++};
++void xsdk_display_interlace_variant(uint32_t variant);
++// Defined where xsdk_display_interlace_variant is, for titles that build against SDKs with and without it.
++#define XSDK_DISPLAY_HAS_INTERLACE_VARIANT 1
+ // Shows the front buffer at this GPU address, in the tiled k_8_8_8_8 layout xsdk_gpu_resolve writes.
+ NTSTATUS xsdk_display_show(uint32_t address, uint32_t pitch_pixels);
+ // The GPU address of the buffer the display scans out now.
+diff --git a/src/display.c b/src/display.c
+index 2c81e3f..c44601b 100644
+--- a/src/display.c
++++ b/src/display.c
+@@ -25,6 +25,8 @@ enum {
+ 	DC_LUT_WRITE_EN_MASK = 0x1927,
+ 	DC_LUT_AUTOFILL = 0x1928,
+ 	DC_LUTA_CONTROL = 0x1930,
++	// Bit 0 interleaves the two fields of an interlaced output (libxenon:drivers/xenos/xenos.c:391); only read, to log.
++	AVIVO_D1MODE_DATA_FORMAT = 0x194A,
+ 	// The line being scanned, in viewport lines (xenia:src/xenia/gpu/graphics_system.cc:189-192; docs/HARDWARE.md).
+ 	R500_D1MODE_V_COUNTER = 0x194C,
+ 	AVIVO_D1MODE_VIEWPORT_SIZE = 0x1961,
+@@ -38,6 +40,9 @@ enum {
+ 	UNKNOWN_1971 = 0x1971,
+ 	UNKNOWN_1972 = 0x1972,
+ 	AVIVO_D1SCL_UPDATE = 0x1973,
++	// The bottom field's vertical start phase on an interlaced output (xenon-emu XenosRegisters.h:935,
++	// D1SCL_VERT_FILTER_INIT_BOT); 0 under the kernel's progressive scaling (docs/HARDWARE.md).
++	UNKNOWN_1977 = 0x1977,
+ 	// The viewport's width over 4, less one (libxenon:drivers/xenos/xenos.c:390, 397).
+ 	UNKNOWN_197A = 0x197A,
+ };
+@@ -81,15 +86,34 @@ enum {
+ 	VERTICAL_FILTER,
+ 	VERTICAL_SCALE,
+ 	VERTICAL_PHASE,
++	// Read and written only on an interlaced output: a progressive one writes the ten above, as it always has.
++	VERTICAL_PHASE_BOTTOM,
+ 	SCALER_REGISTERS,
++	PROGRESSIVE_SCALER_REGISTERS = VERTICAL_PHASE_BOTTOM,
+ };
+ 
+ _Static_assert((int)SCALER_REGISTERS == (int)DISPLAY_SCALER_REGISTERS, "DisplaySize holds the scaler's registers");
+ 
+-// The registers the scaling probes wrote and put back, which gave the display back to XAM (docs/HARDWARE.md).
++// The registers the scaling probes wrote and put back, which gave the display back to XAM (docs/HARDWARE.md), and the
++// bottom field's start on an interlaced output.
+ static const uint32_t scaler_registers[SCALER_REGISTERS] = { AVIVO_D1SCL_SCALER_ENABLE, AVIVO_D1SCL_SCALER_TAP_CONTROL,
+ 	AVIVO_D1MODE_VIEWPORT_SIZE, UNKNOWN_197A, UNKNOWN_196C, UNKNOWN_196D, UNKNOWN_196E, UNKNOWN_1970, UNKNOWN_1971,
+-	UNKNOWN_1972 };
++	UNKNOWN_1972, UNKNOWN_1977 };
++
++// How 1280x720 is scaled onto an interlaced output, which the SDK learns from the kernel's own scaling of its 640x480
++// surface there (xsdk_display_interlace_variant can force either part).
++static bool interlaced;
++// The output lines the vertical scale factor counts: a field's (half the output's), as AMD's display code doubles the
++// vertical ratio on interlaced timings (linux:drivers/gpu/drm/amd/display/dc/core/dc_resource.c,
++// calculate_scaling_ratios), or the whole frame's.
++static uint32_t scaled_lines;
++// The bottom field's start: the kernel's own offset from the top field's, scaled with the vertical factor; half the
++// field's factor below the top (the bottom field's lines sit one output line lower); or the top's own start.
++enum { BOTTOM_KERNEL, BOTTOM_HALF_LINE, BOTTOM_SAME };
++static uint32_t bottom_rule;
++static int32_t kernel_bottom_offset;
++static uint32_t kernel_vertical;
++static uint32_t interlace_variant;
+ 
+ static bool is_open;
+ static uint32_t mode_height;
+@@ -136,12 +160,27 @@ static uint32_t phase(uint32_t scale_8_24)
+ 	return ((TAPS + 1) << 15) + (scale_8_24 >> 9);
+ }
+ 
++// The bottom field's start phase in 16.16 for this vertical factor, by bottom_rule.
++static uint32_t bottom_phase(uint32_t vertical)
++{
++	const uint32_t top = phase(vertical);
++	switch (bottom_rule) {
++	case BOTTOM_KERNEL:
++		return (uint32_t)((int64_t)top + (int64_t)kernel_bottom_offset * vertical / kernel_vertical);
++	case BOTTOM_HALF_LINE:
++		// One output line in source lines: the factor itself over a frame's lines, half of it over a field's.
++		return top + (scaled_lines < output_height ? vertical >> 9 : vertical >> 8);
++	default:
++		return top;
++	}
++}
++
+ // The scaler filling the output with width by height, or showing it 1:1 with the scaler off as libxenon does
+ // (xenos.c:381-417).
+ static void plan_values(uint32_t width, uint32_t height, uint32_t *values)
+ {
+ 	const uint32_t horizontal = scale(width, output_width);
+-	const uint32_t vertical = scale(height, output_height);
++	const uint32_t vertical = scale(height, interlaced ? scaled_lines : output_height);
+ 	values[SCALER_ENABLE] = horizontal != 1u << SCALE_ONE_LOG2 || vertical != 1u << SCALE_ONE_LOG2;
+ 	values[SCALER_TAP_CONTROL] = TWO_TAPS;
+ 	values[VIEWPORT_SIZE] = width << 16 | height;
+@@ -152,6 +191,59 @@ static void plan_values(uint32_t width, uint32_t height, uint32_t *values)
+ 	values[VERTICAL_FILTER] = old_scaler[VERTICAL_FILTER] | BUILT_IN_FILTER;
+ 	values[VERTICAL_SCALE] = vertical;
+ 	values[VERTICAL_PHASE] = phase(vertical);
++	values[VERTICAL_PHASE_BOTTOM] = interlaced ? bottom_phase(vertical) : 0;
++}
++
++static bool near_lines(uint32_t lines, uint32_t target)
++{
++	return lines + target / 50 >= target && lines <= target + target / 50;
++}
++
++// How the kernel scales its 640x480 surface onto this interlaced output, which 1280x720 follows: the lines its vertical
++// factor counts, and its bottom field's start against its top's.
++static void plan_interlace(void)
++{
++	const uint32_t kernel_height = old_scaler[VIEWPORT_SIZE] & 0xFFFF;
++	kernel_vertical = old_scaler[VERTICAL_SCALE];
++	const bool kernel_scales = (old_scaler[SCALER_ENABLE] & 1) && kernel_vertical && kernel_height;
++	const uint32_t kernel_lines = kernel_scales ?
++		(uint32_t)((((uint64_t)kernel_height << SCALE_ONE_LOG2) + kernel_vertical / 2) / kernel_vertical) : 0;
++	const uint32_t field_lines = output_height / 2;
++	switch (interlace_variant & XSDK_DISPLAY_INTERLACE_LINES_MASK) {
++	case XSDK_DISPLAY_INTERLACE_FIELD_LINES:
++		scaled_lines = field_lines;
++		break;
++	case XSDK_DISPLAY_INTERLACE_FRAME_LINES:
++		scaled_lines = output_height;
++		break;
++	default:
++		// The kernel's factor tells which; where it doesn't scale, a field's, as AMD's code has it.
++		scaled_lines = kernel_lines && near_lines(kernel_lines, output_height) ? output_height : field_lines;
++		break;
++	}
++	kernel_bottom_offset = (int32_t)(old_scaler[VERTICAL_PHASE_BOTTOM] - old_scaler[VERTICAL_PHASE]);
++	switch (interlace_variant & XSDK_DISPLAY_INTERLACE_BOTTOM_MASK) {
++	case XSDK_DISPLAY_INTERLACE_BOTTOM_KERNEL:
++		bottom_rule = kernel_vertical ? BOTTOM_KERNEL : BOTTOM_HALF_LINE;
++		break;
++	case XSDK_DISPLAY_INTERLACE_BOTTOM_HALF_LINE:
++		bottom_rule = BOTTOM_HALF_LINE;
++		break;
++	case XSDK_DISPLAY_INTERLACE_BOTTOM_SAME:
++		bottom_rule = BOTTOM_SAME;
++		break;
++	default:
++		// A kernel bottom start of 0 under its scaling would put its own bottom field lines too high, so it isn't
++		// one the display uses there; one output line below the top is where that field's lines sit.
++		bottom_rule = kernel_scales && old_scaler[VERTICAL_PHASE_BOTTOM] ? BOTTOM_KERNEL : BOTTOM_HALF_LINE;
++		break;
++	}
++	xsdk_log_write("display: the kernel's scaling on the interlaced output: enable %u, taps 0x%X, viewport %ux%u, "
++		"vertical 0x%08X (%u lines), top 0x%X, bottom 0x%X, data format 0x%X",
++		(unsigned)old_scaler[SCALER_ENABLE], (unsigned)old_scaler[SCALER_TAP_CONTROL],
++		(unsigned)(old_scaler[VIEWPORT_SIZE] >> 16), (unsigned)kernel_height, (unsigned)kernel_vertical,
++		(unsigned)kernel_lines, (unsigned)old_scaler[VERTICAL_PHASE], (unsigned)old_scaler[VERTICAL_PHASE_BOTTOM],
++		(unsigned)gpu_registers[AVIVO_D1MODE_DATA_FORMAT]);
+ }
+ 
+ // Plans 1280x720 filling the output.
+@@ -159,19 +251,30 @@ static bool plan_scaler(void)
+ {
+ 	VIDEO_MODE video;
+ 	VdQueryVideoMode(&video);
+-	if (video.is_interlaced || !video.display_width || !video.display_height) {
++	if (!video.display_width || !video.display_height) {
+ 		xsdk_log_write("display: the output is %ux%u, interlaced %u, which 1280x720 isn't tried on; the kernel's mode",
+ 			(unsigned)video.display_width, (unsigned)video.display_height, (unsigned)video.is_interlaced);
+ 		return false;
+ 	}
+-	for (uint32_t i = 0; i < SCALER_REGISTERS; i++)
++	interlaced = video.is_interlaced != 0;
++	for (uint32_t i = 0; i < (interlaced ? SCALER_REGISTERS : PROGRESSIVE_SCALER_REGISTERS); i++)
+ 		old_scaler[i] = gpu_registers[scaler_registers[i]];
+ 	output_width = video.display_width;
+ 	output_height = video.display_height;
+ 	letterboxed = !video.is_widescreen || letterbox_forced;
++	if (interlaced)
++		plan_interlace();
+ 	plan_values(WIDTH_720P, HEIGHT_720P, new_scaler);
+-	xsdk_log_write("display: 1280x720 %s to the %ux%u output", new_scaler[SCALER_ENABLE] ? "scaled" : "shown 1:1",
+-		(unsigned)video.display_width, (unsigned)video.display_height);
++	if (interlaced) {
++		static const char *const bottoms[] = { "the kernel's offset", "one output line below the top", "the top's" };
++		xsdk_log_write("display: 1280x720 scaled to the %ux%u interlaced output, the vertical factor 0x%08X over %u "
++			"lines, top 0x%X, bottom 0x%X from %s (variant 0x%X)", (unsigned)video.display_width,
++			(unsigned)video.display_height, (unsigned)new_scaler[VERTICAL_SCALE], (unsigned)scaled_lines,
++			(unsigned)new_scaler[VERTICAL_PHASE], (unsigned)new_scaler[VERTICAL_PHASE_BOTTOM], bottoms[bottom_rule],
++			(unsigned)interlace_variant);
++	} else
++		xsdk_log_write("display: 1280x720 %s to the %ux%u output", new_scaler[SCALER_ENABLE] ? "scaled" : "shown 1:1",
++			(unsigned)video.display_width, (unsigned)video.display_height);
+ 	if (letterboxed)
+ 		xsdk_log_write("display: xsdk_present letterboxes its frames, as %s",
+ 			video.is_widescreen ? "the title asks" : "the screen is 4:3");
+@@ -183,6 +286,11 @@ void xsdk_display_force_letterbox(bool force)
+ 	letterbox_forced = force;
+ }
+ 
++void xsdk_display_interlace_variant(uint32_t variant)
++{
++	interlace_variant = variant;
++}
++
+ bool xsdk_display_letterboxed(void)
+ {
+ 	assert(is_open);
+@@ -229,6 +337,7 @@ NTSTATUS xsdk_display_open(XsdkDisplayMode mode, uint32_t *width, uint32_t *heig
+ 		.x_end = gpu_registers[D1GRPH_X_END],
+ 		.y_end = gpu_registers[D1GRPH_Y_END],
+ 	};
++	interlaced = false;
+ 	scaling = mode == XSDK_DISPLAY_720P && plan_scaler();
+ 	scaler_applied = false;
+ 	*width = scaling ? WIDTH_720P : viewport >> 16;
+@@ -241,7 +350,7 @@ NTSTATUS xsdk_display_open(XsdkDisplayMode mode, uint32_t *width, uint32_t *heig
+ static void write_scaler(const uint32_t *values)
+ {
+ 	gpu_registers[AVIVO_D1SCL_UPDATE] = SCALER_UPDATE_LOCK;
+-	for (uint32_t i = 0; i < SCALER_REGISTERS; i++)
++	for (uint32_t i = 0; i < (interlaced ? SCALER_REGISTERS : PROGRESSIVE_SCALER_REGISTERS); i++)
+ 		gpu_registers[scaler_registers[i]] = values[i];
+ 	gpu_registers[AVIVO_D1SCL_UPDATE] = 0;
+ }
+@@ -322,8 +431,9 @@ NTSTATUS xsdk_display_show_sized(uint32_t address, const DisplaySize *size)
+ 	write_scaler(size->scaler);
+ 	scaler_applied = true;
+ 	const NTSTATUS status = apply(&surface);
+-	// So a vblank callback set next doesn't read the line counter on the old scale (docs/HARDWARE.md).
+-	wait_for_scaler(size->height);
++	// So a vblank callback set next doesn't read the line counter on the old scale (docs/HARDWARE.md); a field of an
++	// interlaced output scans half the lines, where the factor counts a field's.
++	wait_for_scaler(interlaced && scaled_lines < output_height ? size->height / 2 : size->height);
+ 	return status;
+ }
+ 
+diff --git a/src/gpu_private.h b/src/gpu_private.h
+index f2bf7e1..b478b05 100644
+--- a/src/gpu_private.h
++++ b/src/gpu_private.h
+@@ -303,7 +303,7 @@ void xsdk_gpu_resolve_band(uint32_t target, const XsdkTexture *texture, const fl
+ void xsdk_display_flip(uint32_t address);
+ 
+ enum {
+-	DISPLAY_SCALER_REGISTERS = 10,
++	DISPLAY_SCALER_REGISTERS = 11,
+ };
+ 
+ // A surface's size and the scaler that fills the output with it, planned outside the vblank callback.
+@@ -315,7 +315,7 @@ typedef struct {
+ } DisplaySize;
+ 
+ // Plans a surface of this size filling the output, as the 720p mode's front buffer does; false where the display isn't
+-// on that mode's scaling (the kernel's mode, an interlaced output).
++// on that mode's scaling (the kernel's mode).
+ bool xsdk_display_plan(uint32_t width, uint32_t height, uint32_t pitch, DisplaySize *size);
+ // The output the display's scaling fills; false where the display isn't on the 720p mode's scaling.
+ bool xsdk_display_output(uint32_t *width, uint32_t *height);

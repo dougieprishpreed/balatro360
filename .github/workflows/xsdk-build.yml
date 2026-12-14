@@ -33,7 +33,7 @@ jobs:
             curl xz-utils patch python3 cmake ninja-build git ca-certificates
 
       # The compiler and the pinned checkouts take most of the time; the
-      # cache key follows the pins.
+      # cache key follows the pins and the patches on them.
       - name: Restore pinned toolchain
         id: toolchain
         uses: actions/cache@v4
@@ -44,7 +44,7 @@ jobs:
             build-xsdk/deps/vulkan4xenon
             build-xsdk/deps/glslang-xenon
             build-xsdk/deps/luajit
-          key: b360-xsdk-toolchain-v1-${{ runner.os }}-${{ hashFiles('tools/xsdk/bootstrap.sh') }}
+          key: b360-xsdk-toolchain-v1-${{ runner.os }}-${{ hashFiles('tools/xsdk/bootstrap.sh', 'tools/xsdk/patches/**') }}
 
       - name: Build pinned toolchain
         if: steps.toolchain.outputs.cache-hit != 'true'
