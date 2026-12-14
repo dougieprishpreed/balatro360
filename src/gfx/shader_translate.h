@@ -21,6 +21,12 @@ struct LoveShaderInfo {
     bool hasPosition;   // defines vec4 position(mat4, vec4)
     bool hasEffect;     // defines vec4 effect(vec4, Image, vec2, vec2)
     std::vector<UniformInfo> uniforms;
+    // The one Image uniform the shader samples, when effect() never samples
+    // the texture it is drawn with (Steamodded's atlas scaler draws a plain
+    // rectangle and reads only sourceImage): uniforms[] index, else -1. The
+    // backends have one sampler, so that image is drawn as the main texture.
+    int mainStandIn;
+    LoveShaderInfo() : hasPosition(false), hasEffect(false), mainStandIn(-1) {}
 };
 
 void analyzeLoveShader(const std::string& src, LoveShaderInfo& info);

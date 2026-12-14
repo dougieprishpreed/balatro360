@@ -386,6 +386,7 @@ public:
         analyzeLoveShader(source, info);
         VkShaderObj* s = new VkShaderObj;
         s->uniforms = info.uniforms;
+        s->mainStandIn = info.mainStandIn;
         if (!buildModules(s, source, info, err)) {
             if (!defaultShader) {
                 delete s;
@@ -403,6 +404,7 @@ public:
                 return NULL;
             }
             s->offsets.assign(info.uniforms.size(), -1);
+            s->mainStandIn = -1;
         }
         plat::log("[vk] shader compiled in %.0f ms", (plat::getTime() - t0) * 1000.0);
         return s;
@@ -635,6 +637,39 @@ public:
             rgba[i * 4 + 0] = rgba[i * 4 + 2];
             rgba[i * 4 + 2] = b;
             if (!headless) rgba[i * 4 + 3] = 255;   // as the TV shows it
+        }
+        return true;
+    }
+
+    virtual bool readTarget(Texture* tex, std::vector<u8>& rgba) {
+        VkTex* t = (VkTex*)tex;
+        if (!t || !t->renderTarget || t->width <= 0 || t->height <= 0) return false;
+        VkDeviceSize bytes = (VkDeviceSize)t->width * t->height * 4;
+        if (readback.size < bytes) {
+            destroyBuffer(readback);
+            if (!makeBuffer(readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return false;
+        }
+        beginFrame();
+        if (target == t && pendingClear) ensurePass();   // a clear nothing drew over
+        endPass();
+        barrier(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy region;
+        memset(&region, 0, sizeof(region));
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent.width = (u32)t->width;
+        region.imageExtent.height = (u32)t->height;
+        region.imageExtent.depth = 1;
+        vkCmdCopyImageToBuffer(frames[frame].cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buf, 1,
+                               &region);
+        barrier(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        flushAndWait();
+        rgba.resize((size_t)bytes);
+        memcpy(&rgba[0], readback.map, (size_t)bytes);
+        for (size_t i = 0; i < (size_t)t->width * t->height; ++i) {   // BGRA -> RGBA
+            u8 b = rgba[i * 4 + 0];
+            rgba[i * 4 + 0] = rgba[i * 4 + 2];
+            rgba[i * 4 + 2] = b;
         }
         return true;
     }
@@ -1051,8 +1086,9 @@ private:
         t->width = tw;
         t->height = th;
         t->renderTarget = true;
-        VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                  (backbuffer ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : VK_IMAGE_USAGE_SAMPLED_BIT);
+        // Canvases are also copied from, for Canvas:newImageData (readTarget).
+        VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                  (backbuffer ? 0 : VK_IMAGE_USAGE_SAMPLED_BIT);
         if (!makeImage(t, kTargetFormat, usage) || !makeFramebuffer(t)) {
             delete t;
             return NULL;

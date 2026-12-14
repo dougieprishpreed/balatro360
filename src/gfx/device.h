@@ -76,7 +76,7 @@ protected:
 
 class Shader {
 public:
-    Shader() : halfRes(false) {}
+    Shader() : halfRes(false), mainStandIn(-1) {}
     virtual ~Shader() {}
     // The file it came from without folder or extension ("CRT"), for logs.
     std::string name;
@@ -84,6 +84,9 @@ public:
     // full-screen effects made of blocks of two pixels or more anyway. A
     // backend may ignore it (only the Vulkan one uses it).
     bool halfRes;
+    // LoveShaderInfo::mainStandIn: the Image uniform drawn as the main
+    // texture, or -1.
+    int mainStandIn;
     // Uniforms declared by the shader source (parsed by the core).
     std::vector<UniformInfo> uniforms;
     // index refers to uniforms[]. values holds the elements one after the
@@ -154,6 +157,13 @@ public:
     // backend that can't read the frame it drew may still read the next one:
     // captureNextFrame() says so, and readBackbuffer() works for that frame.
     virtual bool readBackbuffer(std::vector<u8>& rgba) { (void)rgba; return false; }
+    // A render target's pixels as RGBA rows, after everything drawn so far
+    // (Canvas:newImageData). Slow: it waits for the GPU.
+    virtual bool readTarget(Texture* t, std::vector<u8>& rgba) {
+        (void)t;
+        (void)rgba;
+        return false;
+    }
     virtual bool captureNextFrame() { return false; }
 
     // Log the GPU time of each draw of one frame every this many seconds

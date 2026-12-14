@@ -1508,7 +1508,10 @@ bool effectReadsScreenCoords(const std::vector<Token>& toks) {
 std::string buildVulkanGLSLStage(const std::string& src, const LoveShaderInfo& info, bool vertexStage,
                                  std::vector<std::string>* warnings, std::vector<VkHardwareLoop>* loops,
                                  std::vector<std::vector<VkLoopGuard> >* ifs, bool withoutIfs) {
-    std::string full = src;
+    // As in LÖVE, a shader with only effect() has the default vertex stage
+    // without its code (whose Texel calls a vertex stage can't build), and
+    // one with only position() the default pixel stage.
+    std::string full = (vertexStage ? info.hasPosition : info.hasEffect) ? src : std::string();
     full += "\n";
     if (vertexStage && !info.hasPosition) full += kDefaultPosition;
     if (!vertexStage && !info.hasEffect) full += kDefaultEffect;
@@ -1623,6 +1626,58 @@ std::string buildVulkanGLSLStage(const std::string& src, const LoveShaderInfo& i
     return s;
 }
 
+// LoveShaderInfo::mainStandIn: effect()'s texture parameter unused, the
+// main texture not named anywhere, and exactly one Image uniform used.
+int findMainStandIn(const std::vector<Token>& toks, const std::vector<UniformInfo>& uniforms) {
+    int depth = 0;
+    size_t open = toks.size();
+    for (size_t i = 0; i < toks.size(); ++i) {
+        const Token& t = toks[i];
+        if (t.kind == TK_PUNCT) {
+            if (t.text == "{") ++depth;
+            else if (t.text == "}") --depth;
+            continue;
+        }
+        if (t.kind == TK_IDENT && (t.text == "MainTex" || t.text == "love_MainTex")) return -1;
+        if (depth != 0 || t.kind != TK_IDENT || t.text != "effect") continue;
+        size_t j = nextSig(toks, i + 1, toks.size());
+        if (j < toks.size() && toks[j].text == "(") open = j;
+    }
+    if (open >= toks.size()) return -1;
+    // The second parameter's name: the last identifier before the second
+    // comma (or the closing parenthesis).
+    std::string param;
+    int commas = 0, paren = 0;
+    size_t k = open;
+    for (; k < toks.size(); ++k) {
+        const Token& t = toks[k];
+        if (t.kind == TK_PUNCT && t.text == "(") ++paren;
+        else if (t.kind == TK_PUNCT && t.text == ")" && --paren == 0) break;
+        else if (paren == 1 && t.kind == TK_PUNCT && t.text == ",") ++commas;
+        else if (paren == 1 && commas == 1 && t.kind == TK_IDENT) param = t.text;
+    }
+    if (param.empty() || k >= toks.size()) return -1;
+    size_t body = k + 1;
+    while (body < toks.size() && !(toks[body].kind == TK_PUNCT && toks[body].text == "{")) ++body;
+    depth = 0;
+    for (size_t b = body; b < toks.size(); ++b) {
+        if (toks[b].kind == TK_PUNCT && toks[b].text == "{") ++depth;
+        else if (toks[b].kind == TK_PUNCT && toks[b].text == "}" && --depth == 0) break;
+        else if (toks[b].kind == TK_IDENT && toks[b].text == param) return -1;
+    }
+    int found = -1;
+    for (size_t u = 0; u < uniforms.size(); ++u) {
+        if (uniforms[u].type != UNIFORM_SAMPLER) continue;
+        int uses = 0;
+        for (size_t t = 0; t < toks.size(); ++t)
+            if (toks[t].kind == TK_IDENT && toks[t].text == uniforms[u].name) ++uses;
+        if (uses < 2) continue;   // declared only
+        if (found >= 0) return -1;
+        found = (int)u;
+    }
+    return found;
+}
+
 void analyzeLoveShader(const std::string& src, LoveShaderInfo& info) {
     std::vector<Token> toks;
     tokenize(src, toks);
@@ -1630,6 +1685,7 @@ void analyzeLoveShader(const std::string& src, LoveShaderInfo& info) {
     info.hasEffect = definesFunction(toks, "effect");
     info.uniforms.clear();
     parseUniforms(toks, info.uniforms);
+    info.mainStandIn = findMainStandIn(toks, info.uniforms);
 }
 
 std::string buildGLSLStage(const std::string& src, const LoveShaderInfo& info, bool vertexStage) {

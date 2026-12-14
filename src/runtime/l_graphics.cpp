@@ -10,6 +10,7 @@
 #include "pacing.h"
 #include "../gfx/device.h"
 #include "../gfx/shader_translate.h"
+#include "lovely.h"
 #ifdef B360_RENDER_THREAD
 #include "../gfx/threaded_device.h"
 #endif
@@ -126,6 +127,8 @@ public:
     // re-sends a dozen uniforms before every sprite it draws, mostly with
     // unchanged values; those sends then cost nothing.
     std::vector<std::vector<float> > values;
+    // The texture sent to sh->mainStandIn, drawn in place of the main one.
+    Ref<TextureObject> standIn;
     ShaderObject() : sh(NULL) {}
     ~ShaderObject() {
         if (sh && g_dev) g_dev->destroyShader(sh);
@@ -250,7 +253,10 @@ Canvas* g_appliedCanvas = NULL;
 void flush() {
     if (g_batchCount == 0) return;
     gfx::Shader* sh = g_state.shader.get() ? g_state.shader->sh : NULL;
-    g_dev->drawTriangles(&g_batch[0], g_batchCount, g_batchTex ? g_batchTex : g_white, sh, g_state.blend);
+    gfx::Texture* tex = g_batchTex ? g_batchTex : g_white;
+    if (sh && g_state.shader->standIn.get() && g_state.shader->standIn->tex && !g_state.shader->standIn->unloaded)
+        tex = g_state.shader->standIn->tex;
+    g_dev->drawTriangles(&g_batch[0], g_batchCount, tex, sh, g_state.blend);
     g_vertices += g_batchCount;
     g_batchCount = 0;
     ++g_drawCalls;
@@ -695,7 +701,11 @@ int t_getFormat(lua_State* L) {
     return 1;
 }
 int t_getMipmapCount(lua_State* L) {
-    lua_pushinteger(L, 1);
+    TextureObject* t = checkTexture(L, 1);
+    int levels = 1;
+    if (t->mipmaps)
+        while ((t->pw >> levels) > 0 || (t->ph >> levels) > 0) ++levels;
+    lua_pushinteger(L, levels);
     return 1;
 }
 int t_getTextureType(lua_State* L) {
@@ -721,7 +731,31 @@ const luaL_Reg kTextureMethods[] = {
     {"setMipmapFilter", t_noop}, {"getFormat", t_getFormat}, {"getMipmapCount", t_getMipmapCount},
     {"getTextureType", t_getTextureType}, {"isReadable", t_isReadable}, {NULL, NULL}};
 
-const luaL_Reg kCanvasMethods[] = {{"renderTo", c_renderTo}, {"getMSAA", t_getMSAA}, {NULL, NULL}};
+// newImageData([slice, mipmap, x, y, width, height]): Steamodded makes an
+// atlas missing at one scale from the other's this way.
+int c_newImageData(lua_State* L) {
+    Canvas* c = (Canvas*)luax_checkobject(L, 1, "Canvas");
+    flush();
+    std::vector<u8> px;
+    if (!c->tex || !g_dev->readTarget(c->tex, px) || px.size() < (size_t)c->pw * c->ph * 4)
+        return luaL_error(L, "Could not read the canvas's pixels");
+    int x = (int)luaL_optnumber(L, 4, 0), y = (int)luaL_optnumber(L, 5, 0);
+    int w = (int)luaL_optnumber(L, 6, c->pw), h = (int)luaL_optnumber(L, 7, c->ph);
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > c->pw || y + h > c->ph)
+        return luaL_error(L, "Invalid rectangle dimensions.");
+    ImageData* d = new ImageData;
+    d->w = w;
+    d->h = h;
+    d->px.resize((size_t)w * h * 4);
+    for (int r = 0; r < h; ++r)
+        memcpy(&d->px[(size_t)r * w * 4], &px[((size_t)(y + r) * c->pw + x) * 4], (size_t)w * 4);
+    luax_pushobject(L, "ImageData", d);
+    d->release();
+    return 1;
+}
+
+const luaL_Reg kCanvasMethods[] = {
+    {"renderTo", c_renderTo}, {"getMSAA", t_getMSAA}, {"newImageData", c_newImageData}, {NULL, NULL}};
 
 Quad* checkQuad(lua_State* L, int idx) { return (Quad*)luax_checkobject(L, idx, "Quad"); }
 
@@ -768,6 +802,7 @@ int sh_send(lua_State* L) {
         TextureObject* t = checkTexture(L, 3);
         if (g_state.shader.get() == s) flush();
         s->sh->setUniformTexture(ui, t->tex);
+        if (ui == s->sh->mainStandIn) s->standIn = t;
         return 0;
     }
     int comps = u->type == gfx::UNIFORM_MAT ? u->components * u->components : u->components;
@@ -1037,15 +1072,28 @@ const luaL_Reg kTextMethods[] = {
     {"getFont", tx_getFont}, {"setFont", tx_setFont}, {NULL, NULL}};
 
 // ------------------------------------------------------- Lua: constructors
+// Images from the Mods folder are made without mipmaps. Xenos sizes a
+// texture's mips from its size rounded up to a power of two, so Lost
+// Edition's 2x atlases took 110 MB with them and 67 MB without: the console
+// was down to 16 MB free in its intro. The game's own atlases keep theirs.
+bool fromMods(const std::string& name) {
+    if (!lovely::active() || name.empty()) return false;
+    const std::string dir = lovely::modsDir();
+    return !dir.empty() && name.size() > dir.size() && name.compare(0, dir.size(), dir) == 0 &&
+           (name[dir.size()] == '/' || name[dir.size()] == '\\');
+}
+
 // newImage(path | FileData | ImageData [, settings])
 int w_newImage(lua_State* L) {
     int w = 0, h = 0, comp = 0;
     u8* pixels = NULL;
+    std::string name;
     Ref<ImageData> given((ImageData*)luax_toobject(L, 1, "ImageData"));
     if (given.get()) {
         if (!given->pixels()) return luaL_error(L, "Could not decode image %s again", given->sourceName.c_str());
         w = given->w;
         h = given->h;
+        name = given->sourceName;
     } else {
         const std::vector<u8>* bytes = NULL;
         std::vector<u8> file;
@@ -1058,6 +1106,7 @@ int w_newImage(lua_State* L) {
         }
         if (!bytes->empty()) pixels = stbi_load_from_memory(&(*bytes)[0], (int)bytes->size(), &w, &h, &comp, 4);
         if (!pixels) return luaL_error(L, "Could not decode image %s: %s", path.c_str(), stbi_failure_reason());
+        name = path;
     }
     bool mipmaps = false;
     float dpi = 1;
@@ -1067,6 +1116,12 @@ int w_newImage(lua_State* L) {
         lua_pop(L, 1);
         dpi = (float)luax_numberfield(L, 2, "dpiscale", 1);
         if (dpi <= 0) dpi = 1;
+    }
+    if (mipmaps && fromMods(name)) {
+        static bool logged = false;
+        if (!logged) plat::log("[graphics] images from Mods are made without mipmaps (%s)", name.c_str());
+        logged = true;
+        mipmaps = false;
     }
     Image* img = new Image;
     img->pw = w;

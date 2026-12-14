@@ -211,6 +211,7 @@ public:
         TShader* s = new TShader;
         s->real = j.shader;
         s->uniforms = j.shader->uniforms;
+        s->mainStandIn = j.shader->mainStandIn;
         int n = 0;
         for (size_t i = 0; i < s->uniforms.size(); ++i) {
             const UniformInfo& u = s->uniforms[i];
@@ -349,6 +350,28 @@ public:
         return true;
     }
 
+    // The commands recorded so far run first, in the job; the packet then
+    // goes on from the state they left (as after present()), and frame
+    // interpolation pairs this frame's later draws only.
+    virtual bool readTarget(Texture* t, std::vector<u8>& rgba) {
+        {
+            plat::Lock l(mu);
+            while (pending && !quit) cv.wait(mu);
+        }
+        Job j(Job::READ_TARGET);
+        j.tex = (TTexture*)t;
+        j.out = &rgba;
+        run(j);
+        ++recSerial;
+        Cmd& c = add(Cmd::TARGET);
+        c.tex = target;
+        Cmd& s = add(Cmd::SCISSOR);
+        s = scissor;
+        Cmd& m = add(Cmd::COLOR_MASK);
+        m.a = mask;
+        return j.ok;
+    }
+
     virtual bool freeTexturesNow(Texture* const* list, int count) {
         {
             // The frame before may draw with them: the render thread takes
@@ -374,7 +397,7 @@ public:
 
 private:
     struct Job {
-        enum Kind { INIT, CREATE_SHADER, CREATE_TEXTURE, FREE_TEXTURES, GPU_PROFILE };
+        enum Kind { INIT, CREATE_SHADER, CREATE_TEXTURE, FREE_TEXTURES, GPU_PROFILE, READ_TARGET };
         Kind kind;
         std::string source, err;
         Shader* shader;
@@ -384,10 +407,11 @@ private:
         Texture* const* list;
         int count;
         double seconds;
+        std::vector<u8>* out;
         bool ok;
         explicit Job(Kind k)
             : kind(k), shader(NULL), tex(NULL), pixels(NULL), mipmaps(false), list(NULL), count(0), seconds(0),
-              ok(false) {}
+              out(NULL), ok(false) {}
     };
 
     Device* real;
@@ -475,6 +499,17 @@ private:
             j.ok = true;
             break;
         case Job::GPU_PROFILE: j.ok = real->setGpuProfile(j.seconds); break;
+        case Job::READ_TARGET:
+            // The game's thread waits in run() while its packet is replayed
+            // here; what the packet destroyed stays listed for retire().
+            replay(*rec, NULL, 0.0f);
+            rec->cmds.clear();
+            rec->bytes.clear();
+            rec->floats.clear();
+            rec->verts.clear();
+            rec->replayed = false;
+            j.ok = j.tex && j.tex->real && real->readTarget(j.tex->real, *j.out);
+            break;
         }
     }
 
