@@ -226,16 +226,18 @@ void registerDataTypes(lua_State* L) {
     luax_registertype(L, decoder);
 }
 
-bool toFileBytes(lua_State* L, int idx, const std::vector<u8>*& bytes, std::string& name) {
+bool toFileBytes(lua_State* L, int idx, const std::vector<u8>*& bytes, std::string& name, FileData** owner) {
     if (FileData* f = (FileData*)luax_toobject(L, idx, "FileData")) {
         bytes = &f->bytes;
         name = f->name;
+        if (owner) *owner = f;
         return true;
     }
     if (Decoder* d = (Decoder*)luax_toobject(L, idx, "Decoder")) {
         if (!d->file.get()) return false;
         bytes = &d->file->bytes;
         name = d->file->name;
+        if (owner) *owner = d->file.get();
         return true;
     }
     return false;

@@ -49,7 +49,8 @@ void registerDataTypes(lua_State* L);
 
 // The bytes and name of a FileData, or of a Decoder's file. False if idx
 // holds neither.
-bool toFileBytes(lua_State* L, int idx, const std::vector<u8>*& bytes, std::string& name);
+bool toFileBytes(lua_State* L, int idx, const std::vector<u8>*& bytes, std::string& name,
+                 FileData** owner = NULL);
 
 // Decodes an image file to a new ImageData (NULL and err on failure).
 ImageData* decodeImage(const std::vector<u8>& bytes, const std::string& name, std::string& err);

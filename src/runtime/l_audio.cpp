@@ -29,10 +29,14 @@ public:
     size_t frames() const { return channels ? samples.size() / channels : 0; }
 };
 
-// Encoded file data shared by stream sources.
+// Encoded file data shared by stream sources: read from a path, or a mod's
+// FileData kept as it is (FileData can't change), so the music a mod hands
+// over isn't held twice.
 class StreamData : public Object {
 public:
     std::vector<u8> data;
+    Ref<FileData> file;
+    const std::vector<u8>& bytes() const { return file ? file->bytes : data; }
     int channels;
     int rate;
     double duration;
@@ -76,7 +80,8 @@ public:
     bool openStream() {
         if (vorbis) stb_vorbis_close(vorbis);
         int err = 0;
-        vorbis = stb_vorbis_open_memory(&stream->data[0], (int)stream->data.size(), &err, NULL);
+        const std::vector<u8>& b = stream->bytes();
+        vorbis = stb_vorbis_open_memory(&b[0], (int)b.size(), &err, NULL);
         winStart = 0;
         winFrames = 0;
         win.clear();
@@ -364,7 +369,8 @@ SoundBuffer* loadSoundBuffer(const std::string& path, std::string& err, const st
     return buf;
 }
 
-StreamData* loadStreamData(const std::string& path, std::string& err, const std::vector<u8>* bytes = NULL) {
+StreamData* loadStreamData(const std::string& path, std::string& err, const std::vector<u8>* bytes = NULL,
+                           FileData* owner = NULL) {
     const std::string key = bytes ? bytesKey(*bytes) : path;
     {
         plat::Lock lock(cacheMutex());
@@ -374,21 +380,24 @@ StreamData* loadStreamData(const std::string& path, std::string& err, const std:
             return it->second.get();
         }
     }
-    std::vector<u8> file;
-    if (bytes) {
-        file = *bytes;
-    } else if (!fs::read(path, file) || file.empty()) {
+    StreamData* sd = new StreamData;
+    if (owner && &owner->bytes == bytes) {
+        sd->file = owner;
+    } else if (bytes) {
+        sd->data = *bytes;
+    } else if (!fs::read(path, sd->data)) {
+        sd->release();
         err = "Could not open file " + path + ". Does not exist.";
         return NULL;
     }
-    if (file.empty()) {
+    const std::vector<u8>& data = sd->bytes();
+    if (data.empty()) {
+        sd->release();
         err = "Could not decode audio file " + path;
         return NULL;
     }
-    StreamData* sd = new StreamData;
-    sd->data.swap(file);
     int verr = 0;
-    stb_vorbis* v = stb_vorbis_open_memory(&sd->data[0], (int)sd->data.size(), &verr, NULL);
+    stb_vorbis* v = stb_vorbis_open_memory(&data[0], (int)data.size(), &verr, NULL);
     if (!v) {
         sd->release();
         err = "Could not decode audio file " + path;
@@ -412,7 +421,7 @@ StreamData* loadStreamData(const std::string& path, std::string& err, const std:
 
 // Returns a new Source reference; raises a Lua error on failure (no locks held).
 Source* newSourceFromFile(lua_State* L, const std::string& path, bool isStatic,
-                          const std::vector<u8>* bytes = NULL) {
+                          const std::vector<u8>* bytes = NULL, FileData* owner = NULL) {
     std::string err;
     if (isStatic && bytes && longOgg(*bytes)) isStatic = false;
     Source* s = new Source;
@@ -426,7 +435,7 @@ Source* newSourceFromFile(lua_State* L, const std::string& path, bool isStatic,
             s->rate = buf->rate;
         }
     } else {
-        StreamData* sd = loadStreamData(path, err, bytes);
+        StreamData* sd = loadStreamData(path, err, bytes, owner);
         if (sd) {
             s->stream = sd;
             sd->release();
@@ -590,10 +599,11 @@ const luaL_Reg kSourceMethods[] = {
 int w_newSource(lua_State* L) {
     const std::vector<u8>* bytes = NULL;
     std::string path;
-    if (!toFileBytes(L, 1, bytes, path)) path = luax_checkstring(L, 1);
+    FileData* owner = NULL;
+    if (!toFileBytes(L, 1, bytes, path, &owner)) path = luax_checkstring(L, 1);
     const char* type = luaL_optstring(L, 2, "stream");
     bool isStatic = strcmp(type, "static") == 0;
-    Source* s = newSourceFromFile(L, path, isStatic, bytes);
+    Source* s = newSourceFromFile(L, path, isStatic, bytes, owner);
     luax_pushobject(L, "Source", s);
     s->release();
     return 1;
