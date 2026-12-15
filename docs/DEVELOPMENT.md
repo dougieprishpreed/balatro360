@@ -130,6 +130,9 @@ return {
     B360_RENDER_THREAD = false, -- draw on the game's thread
     B360_LUA_LARGE_PAGES = false, -- Lua's small objects in 4 KB pages, not 64 KB
     B360_MODS = false,      -- ignore the Mods folder
+    B360_MOD_SPEEDUPS = false, -- leave out Balatro360's own patches to
+                            -- Steamodded (src/lua/mod_speedups.toml), e.g. to
+                            -- check whether a mod problem comes from them
     B360_LOVELY_DUMP = true, -- write every file Lovely patches, before and
                             -- after, to Mods\lovely\game-dump and Mods\lovely\dump
 }

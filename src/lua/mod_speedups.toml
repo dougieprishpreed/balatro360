@@ -1,0 +1,130 @@
+# Balatro360's own Lovely patches, applied after every mod's (embedded into
+# the executable; see LovelyTable loading in src/runtime/lovely.cpp).
+#
+# Steamodded makes every frame's Lua work about 1.6 times the unmodded
+# game's (the console runs it in LuaJIT's interpreter). These patches cut
+# work that gives the same picture and the same game. Each pattern is the
+# exact code of Steamodded 26.1002.0; any other version leaves the patterns
+# unmatched and the code as it is, without warnings. The helpers they call
+# are B360.* in src/lua/hooks.lua. b360_config.lua's
+# B360_MOD_SPEEDUPS = false leaves them all out.
+
+[manifest]
+version = "1.0.0"
+priority = 2147483647
+
+# Steamodded drops the game's "alignment unchanged" early-out from
+# Moveable:align_to_major so that an object aligned to another follows it
+# when the other's size changes. That also flags every aligned object as
+# realigned every frame, and the game then moves each attached one from
+# scratch (Moveable:move_with_major), ~40k Lua instructions a frame in a
+# run. Skip an attached object when nothing its place is worked out from
+# has changed since it was last placed.
+[[patches]]
+[patches.pattern]
+name = "realign attached objects only when something changed"
+target = "engine/moveable.lua"
+pattern = '''if not self.alignment.type_list then return end
+self.NEW_ALIGNMENT = true'''
+position = "at"
+match_indent = true
+times = 1
+payload = '''if not self.alignment.type_list then return end
+if self.role.role_type == 'Minor' and B360.align_same(self) then return end
+self.NEW_ALIGNMENT = true'''
+
+# The blind's description panel (called each frame) rebuilt the panel's
+# whole layout every frame, which also snaps each of its elements into
+# place. Skip the frames where its lines, their count and the panel's size
+# are as they were.
+[[patches]]
+[patches.pattern]
+name = "blind description: lay out again only when it changes"
+target = '=[SMODS _ "src/overrides.lua"]'
+pattern = '''G.FUNCS.HUD_blind_debuff = function(e)
+local scale = 0.4
+local num_lines = #G.GAME.blind.loc_debuff_lines'''
+position = "after"
+match_indent = true
+times = 1
+payload = '''if B360.blind_lines_same(e) then return end'''
+
+# The hand's card limit is worked out each frame, and with it the
+# achievement and unlock check for hand size, which walks every achievement.
+# The game checks it when the hand size changes; so does this.
+[[patches]]
+[patches.pattern]
+name = "hand size unlock check only when the hand size changes"
+target = '=[SMODS _ "src/utils.lua"]'
+pattern = '''if self == G.hand then check_for_unlock({type = 'min_hand_size'}) end'''
+position = "at"
+match_indent = true
+times = 1
+payload = '''if self == G.hand and B360.hand_size_changed(self) then check_for_unlock({type = 'min_hand_size'}) end'''
+
+# Card:draw asks each of ~25 draw steps whether it applies, through two
+# method calls and a pairs() loop per step and condition, for every card
+# every frame. With Steamodded's own checks the answer depends on the layer
+# and three of the card's fields, so the steps for each layer and their
+# conditions are listed once a frame and the fields tested directly. Steps
+# whose checks a mod has replaced are still asked each time.
+[[patches]]
+[patches.pattern]
+name = "card draw steps"
+target = '=[SMODS _ "src/card_draw.lua"]'
+pattern = '''function Card:draw(layer)'''
+position = "before"
+match_indent = true
+times = 1
+payload = '''B360.capture_draw_steps()'''
+
+[[patches]]
+[patches.pattern]
+name = "card draw steps (loop)"
+target = '=[SMODS _ "src/card_draw.lua"]'
+pattern = '''for _, k in ipairs(SMODS.DrawStep.obj_buffer) do
+if SMODS.DrawSteps[k]:check_conditions(self, layer) then SMODS.DrawSteps[k].func(self, layer) end
+end'''
+position = "at"
+match_indent = true
+times = 1
+payload = '''B360.draw_steps(self, layer)'''
+
+# Each UI element and text works out its list of UI shaders every frame,
+# almost always none. Without a shader the list is the same one-entry
+# "no shader" list, so it's only worked out for elements that have one.
+[[patches]]
+[patches.pattern]
+name = "UI elements without a shader"
+target = "engine/ui.lua"
+pattern = '''local element_shaders = SMODS.resolve_ui_shaders(self, self.states.visible and self.UIT ~= G.UIT.T and self.config.shader, nil)'''
+position = "at"
+match_indent = true
+times = 1
+payload = '''local element_shaders = self.config.shader and SMODS.resolve_ui_shaders(self, self.states.visible and self.UIT ~= G.UIT.T and self.config.shader, nil) or B360.NO_SHADERS'''
+
+[[patches]]
+[patches.pattern]
+name = "UI text without a shader"
+target = "engine/ui.lua"
+pattern = '''local text_shaders = SMODS.resolve_ui_shaders(self, self.states.visible and self.config.shader, nil)'''
+position = "at"
+match_indent = true
+times = 2
+payload = '''local text_shaders = self.config.shader and SMODS.resolve_ui_shaders(self, self.states.visible and self.config.shader, nil) or B360.NO_SHADERS'''
+
+# Steamodded's "Run Select Performance Mode" (its settings, Mods >
+# Steamodded > Config) on by default: the New Run screen shows each deck as
+# a stack of 10 cards, ~110 cards moved and drawn each frame, the console's
+# slowest screen with mods (about 5 times the unmodded one's work). The
+# mode draws stacks of 5 and deals them without animation. A choice saved
+# in Steamodded's settings still wins.
+[[patches]]
+[patches.pattern]
+name = "Steamodded's Run Select Performance Mode on by default"
+target = '=[SMODS Steamodded "default_config"]'
+pattern = '''["seeded_unlocks"] = false,'''
+position = "after"
+match_indent = true
+times = 1
+payload = '''["run_select_performance"] = true,'''

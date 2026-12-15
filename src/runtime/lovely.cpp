@@ -502,10 +502,11 @@ struct Patch {
     std::string before;
     bool loadNow;
     std::string moduleText;
+    bool quiet;                          // Balatro360's own (mod_speedups.toml)
 
     Patch()
         : kind(K_PATTERN), priority(0), hasPayload(false), position(P_AT), matchIndent(false), times(-1), re(NULL),
-          loadNow(false) {}
+          loadNow(false), quiet(false) {}
 
     bool targets_(const std::string& target) const {
         for (size_t k = 0; k < targets.size(); ++k)
@@ -663,13 +664,8 @@ void warnUnknownKeys(TValue& t, const char* const* known, const std::string& whe
 }
 
 // One patch file of a mod in modDir. False (and err) if it can't be used.
-bool loadPatchFile(const std::string& modDir, const std::string& tomlPath, const std::string& rel, Table& table,
+bool loadPatchText(const std::string& modDir, std::string text, const std::string& rel, Table& table,
                    std::string& err) {
-    std::string text;
-    if (!readText(tomlPath, text)) {
-        err = "could not read it";
-        return false;
-    }
     // Lovely's {{lovely_hack:patch_dir}}: the mod's folder, escaped for TOML
     std::string dir;
     for (size_t k = 0; k < modDir.size(); ++k) {
@@ -711,7 +707,8 @@ bool loadPatchFile(const std::string& modDir, const std::string& tomlPath, const
                                                     "times", "overwrite", "name", NULL};
                 warnUnknownKeys(t, known, rel);
                 p.kind = K_PATTERN;
-                p.pattern = getString(t, "pattern", ok, true, err);
+                p.name = getString(t, "name", ok, false, err);
+                if (ok) p.pattern = getString(t, "pattern", ok, true, err);
                 if (ok) p.payload = getString(t, "payload", ok, true, err);
                 if (!ok || !readTargets(t, p, err) || !readPosition(t, p, false, err)) return false;
                 TValue* mi = t.get("match_indent");
@@ -801,6 +798,18 @@ bool loadPatchFile(const std::string& modDir, const std::string& tomlPath, const
     return true;
 }
 
+bool loadPatchFile(const std::string& modDir, const std::string& tomlPath, const std::string& rel, Table& table,
+                   std::string& err) {
+    std::string text;
+    if (!readText(tomlPath, text)) {
+        err = "could not read it";
+        return false;
+    }
+    return loadPatchText(modDir, text, rel, table, err);
+}
+
+bool configOff(const char* name);
+
 Table* loadTable(const std::string& modsDir) {
     Table* table = new Table;
     std::set<std::string> blacklist;
@@ -855,6 +864,18 @@ Table* loadTable(const std::string& modsDir) {
                 plat::log("[lovely] %s: %s; the file's patches are skipped", rel.c_str(), err.c_str());
                 table->patches.resize(before);
             }
+        }
+    }
+    // Balatro360's own patches, after every mod's (mod_speedups.toml says why)
+    if (!table->patches.empty() && !configOff("B360_MOD_SPEEDUPS")) {
+        std::string err;
+        size_t before = table->patches.size();
+        std::string text((const char*)kLua_mod_speedups, kLua_mod_speedups_size);
+        if (loadPatchText(modsDir, text, "[balatro360 mod speedups]", *table, err)) {
+            for (size_t k = before; k < table->patches.size(); ++k) table->patches[k].quiet = true;
+        } else {
+            plat::log("[lovely] Balatro360's mod speedups: %s; left out", err.c_str());
+            table->patches.resize(before);
         }
     }
     // targets and orders
@@ -1013,11 +1034,13 @@ bool applyPattern(const Patch& p, const std::string& target, std::string& text) 
         }
     }
     if (matchLine.empty()) {
+        if (p.quiet) return false;   // a mod version these weren't made for
         plat::log("[lovely] WARN pattern '%s' on target '%s' for pattern patch from %s resulted in no matches",
                   oneLine(p.pattern).c_str(), target.c_str(), p.file.c_str());
         return false;
     }
     if (p.times >= 0 && (int)matchLine.size() != p.times) {
+        if (p.quiet) return false;
         plat::log("[lovely] WARN pattern '%s' on target '%s' for pattern patch from %s resulted in %u matches, "
                   "wanted %d",
                   oneLine(p.pattern).c_str(), target.c_str(), p.file.c_str(), (unsigned)matchLine.size(), p.times);
@@ -1039,6 +1062,7 @@ bool applyPattern(const Patch& p, const std::string& target, std::string& text) 
         else if (p.position == P_AFTER) text.insert(end, payload);
         else text.replace(start, end - start, payload);
     }
+    if (p.quiet) plat::log("[lovely] Balatro360 speedup: %s", p.name.c_str());
     return true;
 }
 
@@ -1073,6 +1097,7 @@ bool applyRegex(const Patch& p, const std::string& target, std::string& text) {
         at = e > s ? e : e + (e < n ? (long)utf8Len((unsigned char)orig[e]) : 1);
     }
     if (all.empty()) {
+        if (p.quiet) return false;
         plat::log("[lovely] WARN regex '%s' on target '%s' for regex patch from %s resulted in no matches",
                   oneLine(p.pattern).c_str(), target.c_str(), p.file.c_str());
         return false;

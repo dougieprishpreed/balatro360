@@ -40,6 +40,8 @@ local hooks = {}
 --                             their travel (default XInput's, about 0.25;
 --                             false for none), for a stick that drifts
 --     B360_STICKS = false     analog sticks off (the d-pad still works)
+--     B360_MOD_SPEEDUPS = false  leave out Balatro360's own patches to
+--                             Steamodded (mod_speedups.toml; read by lovely.cpp)
 local user_config
 local function config()
 	if user_config then return user_config end
@@ -418,6 +420,187 @@ hooks["engine/node"] = function()
 		return
 	end
 	Node.collides_with_point = collides
+end
+
+-- Helpers for Balatro360's own patches to Steamodded (src/lua/mod_speedups.toml,
+-- where each one's reason is). Global so patched game and Steamodded files
+-- reach them; unused when no mod is installed.
+B360 = {}
+
+-- The one-entry "no shader" list SMODS.resolve_ui_shaders gives an element
+-- without a shader. Read only.
+B360.NO_SHADERS = { false }
+
+-- Moveable:align_to_major, for an object attached to another ('Minor'),
+-- after Steamodded's own check: true when the place Steamodded would work
+-- out is the one it already has. Its alignment, offset, size, rotation,
+-- scale and parallax and its major's size are as they were when it was last
+-- placed, and so is its major's chain: the offset and parallax of each
+-- object up to the top-level one (Moveable:get_major adds those up) and the
+-- top one's size. Steamodded then moves it with its major again only when
+-- something changed, as the game does; while the top one moves, it's moved
+-- anyway.
+
+-- A number that changes whenever m's chain does; each object's is worked
+-- out once a frame. nil: not a chain this knows.
+local function chain_version(m, frame, depth)
+	if m.b360_chain_frame == frame then return m.b360_chain end
+	if depth > 32 then return nil end
+	local r = m.role
+	local v = m.b360_chain or 0
+	if r.role_type == "Major" then
+		local T = m.T
+		if m.b360_cw ~= T.w or m.b360_ch ~= T.h then
+			m.b360_cw, m.b360_ch = T.w, T.h
+			v = v + 1
+		end
+	else
+		local mo, ml, up = r.offset, m.layered_parallax, r.major
+		if not mo or not ml or not up then return nil end
+		local uv = chain_version(up, frame, depth + 1)
+		if uv == nil then return nil end
+		if m.b360_cu ~= up or m.b360_cv ~= uv or m.b360_cx ~= mo.x or m.b360_cy ~= mo.y or m.b360_lx ~= ml.x
+			or m.b360_ly ~= ml.y then
+			m.b360_cu, m.b360_cv, m.b360_cx, m.b360_cy, m.b360_lx, m.b360_ly = up, uv, mo.x, mo.y, ml.x, ml.y
+			v = v + 1
+		end
+	end
+	m.b360_chain, m.b360_chain_frame = v, frame
+	return v
+end
+
+function B360.align_same(self)
+	if self.NEW_ALIGNMENT then return false end
+	local a = self.alignment
+	local po, off = a.prev_offset, a.offset
+	if not po or po.x ~= off.x or po.y ~= off.y or a.prev_type ~= a.type then return false end
+	local tl = a.type_list
+	if (tl.m or tl.c) and self.Mid ~= self then return false end
+	local role = self.role
+	local major, ro, lp, T = role.major, role.offset, self.layered_parallax, self.T
+	if not major or not ro or not lp then return false end
+	local cv = chain_version(major, G.FRAMES.MOVE, 0)
+	if cv == nil then return false end
+	local MT = major.T
+	local s = a.b360_placed
+	if s and s[1] == major and s[2] == cv and s[3] == MT.w and s[4] == MT.h and s[5] == T.w and s[6] == T.h
+		and s[7] == T.r and s[8] == T.scale and s[9] == ro and s[10] == ro.x and s[11] == ro.y and s[12] == lp.x
+		and s[13] == lp.y then
+		return true
+	end
+	if not s then
+		s = {}
+		a.b360_placed = s
+	end
+	s[1], s[2], s[3], s[4], s[5], s[6], s[7] = major, cv, MT.w, MT.h, T.w, T.h, T.r
+	s[8], s[9], s[10], s[11], s[12], s[13] = T.scale, ro, ro.x, ro.y, lp.x, lp.y
+	return false
+end
+
+-- G.FUNCS.HUD_blind_debuff (Steamodded's, called each frame): true when the
+-- blind's lines, their count, the panel's children and size are as they
+-- were last frame, so its layout would come out the same.
+function B360.blind_lines_same(e)
+	local blind = G.GAME.blind
+	local lines = blind.loc_debuff_lines
+	local box = e.UIBox
+	local n = #lines
+	local s = e.b360_lines
+	if s and not blind.update_loc_debuff_lines and s.lines == lines and s.n == n and s.children == #e.children
+		and s.w == box.T.w and s.h == box.T.h then
+		local same = true
+		for i = 1, n do
+			if s[i] ~= lines[i] then
+				same = false
+				break
+			end
+		end
+		if same then return true end
+	end
+	if not s then
+		s = {}
+		e.b360_lines = s
+	end
+	for i = n + 1, s.n or 0 do s[i] = nil end
+	for i = 1, n do s[i] = lines[i] end
+	s.lines, s.n, s.children, s.w, s.h = lines, n, #e.children, box.T.w, box.T.h
+	return false
+end
+
+-- CardArea:handle_card_limit (Steamodded's, each frame): true when the
+-- hand's card limit (or the profile) differs from the last check's.
+function B360.hand_size_changed(area)
+	local slots = area.config.card_limits.total_slots
+	local profile = G.SETTINGS.profile
+	if area.b360_slots == slots and area.b360_profile == profile then return false end
+	area.b360_slots, area.b360_profile = slots, profile
+	return true
+end
+
+-- Card:draw (Steamodded's): the draw steps in SMODS.DrawStep.obj_buffer's
+-- order, as Steamodded runs them. For a step using Steamodded's own checks,
+-- whether it applies depends on the layer and its conditions (vortex,
+-- facing, front_hidden; Steamodded's check passes any other key), so those
+-- are worked out once a frame (G.FRAMES.DRAW) and the card's fields tested
+-- here. A step whose checks a mod replaced is asked as Steamodded asks it.
+local step_check, step_check_one
+local step_lists, step_frame = {}, nil
+function B360.capture_draw_steps()
+	step_check = SMODS.DrawStep.check_conditions
+	step_check_one = SMODS.DrawStep.check_individual_condition
+end
+local ASK, ALWAYS, TEST = 1, 2, 3
+local function step_list(layer)
+	local l = {}
+	local steps = SMODS.DrawSteps
+	for _, k in ipairs(SMODS.DrawStep.obj_buffer) do
+		local s = steps[k]
+		local conds = s.conditions
+		if s.check_conditions ~= step_check or s.check_individual_condition ~= step_check_one
+			or type(conds) ~= "table" or type(s.layers) ~= "table" then
+			l[#l + 1] = { s, ASK }
+		elseif s.layers[layer] then
+			local vortex, facing, hidden
+			for ck, cv in pairs(conds) do
+				if ck == "vortex" then vortex = cv
+				elseif ck == "facing" then facing = cv
+				elseif ck == "front_hidden" then hidden = cv end
+			end
+			if vortex == nil and facing == nil and hidden == nil then
+				l[#l + 1] = { s, ALWAYS }
+			else
+				l[#l + 1] = { s, TEST, vortex, facing, hidden }
+			end
+		end
+	end
+	return l
+end
+function B360.draw_steps(card, layer)
+	local frame = G.FRAMES.DRAW
+	if frame ~= step_frame then
+		step_frame = frame
+		step_lists = {}
+	end
+	local l = step_lists[layer]
+	if not l then
+		l = step_list(layer)
+		step_lists[layer] = l
+	end
+	for i = 1, #l do
+		local e = l[i]
+		local s, how = e[1], e[2]
+		if how == ALWAYS then
+			s.func(card, layer)
+		elseif how == TEST then
+			local v, f, h = e[3], e[4], e[5]
+			if (v == nil or (not not card.vortex) == v) and (f == nil or card.sprite_facing == f)
+				and (h == nil or (not not card.front_hidden) == h) then
+				s.func(card, layer)
+			end
+		elseif s:check_conditions(card, layer) then
+			s.func(card, layer)
+		end
+	end
 end
 
 -- Performance: Balatro's classes (engine/object.lua, the SNKRX/classic

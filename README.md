@@ -94,6 +94,11 @@ Lost Edition 1.2.2 and JokerDisplay 2.0.9.
   not fit; start with one or two.
 * To play without mods, rename the `Mods` folder, or add
   `B360_MODS = false,` to `b360_config.lua`.
+* Balatro360 makes Steamodded do less work each frame (the same picture
+  and game). It also turns on Steamodded's own Run Select Performance Mode
+  (thinner deck stacks on the New Run screen), which you can turn off in
+  Steamodded's settings. If a mod misbehaves, add
+  `B360_MOD_SPEEDUPS = false,` to `b360_config.lua` to rule these out.
 
 ## Problems?
 

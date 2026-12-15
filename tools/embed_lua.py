@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embeds src/lua/*.lua into src/runtime/embedded_lua.h as byte arrays.
+"""Embeds src/lua/*.lua (and Balatro360's own Lovely patches) into src/runtime/embedded_lua.h as byte arrays.
 
 The generated header is committed so the Xbox 360 build (Visual Studio /
 XDK) does not need Python. Re-run this after editing any file in src/lua:
@@ -12,7 +12,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src", "lua")
 OUT = os.path.join(ROOT, "src", "runtime", "embedded_lua.h")
-FILES = ["common.lua", "hooks.lua", "boot.lua", "nativefs.lua"]
+FILES = ["common.lua", "hooks.lua", "boot.lua", "nativefs.lua", "mod_speedups.toml"]
 
 
 def main():
@@ -23,7 +23,7 @@ def main():
     out.append("")
     for name in FILES:
         data = open(os.path.join(SRC, name), "rb").read()
-        ident = "kLua_" + name.replace(".lua", "")
+        ident = "kLua_" + os.path.splitext(name)[0]
         out.append("static const unsigned char %s[] = {" % ident)
         for i in range(0, len(data), 20):
             chunk = data[i:i + 20]
