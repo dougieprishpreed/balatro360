@@ -90,8 +90,10 @@ Lost Edition 1.2.2 and JokerDisplay 2.0.9.
 
 * The first start with mods is slower: the console applies every mod's
   changes to the game while it loads.
-* Mods use memory the console doesn't have much of. Big content mods may
-  not fit; start with one or two.
+* Mods use memory the console doesn't have much of. Steamodded with one
+  big content mod (Lost Edition, say) fits; several big mods together may
+  not. If the console runs out, the game stops with a message naming the
+  file it couldn't load: remove some mods.
 * To play without mods, rename the `Mods` folder, or add
   `B360_MODS = false,` to `b360_config.lua`.
 * Balatro360 makes Steamodded do less work each frame (the same picture

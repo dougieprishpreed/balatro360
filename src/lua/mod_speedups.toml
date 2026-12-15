@@ -128,3 +128,69 @@ position = "after"
 match_indent = true
 times = 1
 payload = '''["run_select_performance"] = true,'''
+
+# Steamodded draws the game's CRT effect as a "screen shader": the game's
+# canvas is drawn to the screen as it is, then through the CRT shader into a
+# full-screen canvas, and the screen is cleared and that canvas drawn on it.
+# Three full-screen draws a frame and a 3.6 MB canvas where the game makes
+# one. The last screen shader that applies now draws straight to the
+# screen, as the unmodded game draws its CRT pass.
+# Steamodded's whole block is matched, so it's replaced entirely or not at all.
+[[patches]]
+[patches.pattern]
+name = "screen shaders: the last draws to the screen"
+target = "game.lua"
+pattern = '''
+love.graphics.draw(self.CANVAS, 0, 0)
+love.graphics.pop()
+
+love.graphics.setCanvas()
+love.graphics.setShader()
+
+local last_canvas = self.CANVAS
+G.SHADER_CANVAS_A = G.SHADER_CANVAS_A or SMODS.create_canvas()
+G.SHADER_CANVAS_B = G.SHADER_CANVAS_B or SMODS.create_canvas()
+for index, key in ipairs(SMODS.ScreenShader.obj_buffer) do
+local shader = SMODS.ScreenShaders[key]
+if (shader.should_apply and shader:should_apply()) or (not shader.should_apply) then
+--hypothetically less table accesses
+local shader_object = G.SHADERS[shader.shader]
+assert(shader_object, "Shader " .. shader.key .. " not found in G.SHADERS")
+
+-- effectively swaps between A and B
+local current_canvas = (last_canvas == G.SHADER_CANVAS_A) and G.SHADER_CANVAS_B or G.SHADER_CANVAS_A
+
+if shader.send_vars then
+local vars = shader:send_vars()
+for k,v in pairs(vars) do
+shader_object:send(k, unpack( (type(v) == "table" and v.array) and v.array or {v} ))
+end
+
+end
+
+love.graphics.setCanvas(current_canvas)
+shader:draw(shader_object, last_canvas)
+
+last_canvas = current_canvas
+end
+end
+-- I don't like having this out here but id rather not run it when i don't have to
+-- also less setcanvas and setshader means it should run a smidge faster
+love.graphics.setCanvas()
+love.graphics.setShader()
+if last_canvas then
+love.graphics.clear{0,0,0,1}
+love.graphics.draw(last_canvas, 0, 0)
+-- Draw everything we just did to the main canvas (what the player actually sees)
+end'''
+position = "at"
+match_indent = true
+times = 1
+payload = '''
+if G.AA_CANVAS then love.graphics.draw(self.CANVAS, 0, 0) end
+love.graphics.pop()
+
+love.graphics.setCanvas()
+love.graphics.setShader()
+B360.screen_shaders(self)
+'''

@@ -19,6 +19,7 @@
 #include "stb_image_write.h"
 
 #include <algorithm>
+#include <malloc.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,8 @@ gfx::Device* g_dev = NULL;
 
 // Live textures, for love.graphics.getStats().
 double g_textureMemory = 0;
+double g_canvasMemory = 0;   // of g_textureMemory, canvases (made or not yet)
+bool g_threaded = false;     // drawing through the render thread
 int g_imageCount = 0;
 int g_canvasCount = 0;
 
@@ -93,11 +96,27 @@ public:
     bool mipmaps;
     bool canvas;
     bool unloaded;   // its memory freed early (_b360_unloadImages)
-    TextureObject() : tex(NULL), pw(0), ph(0), dpi(1), mipmaps(false), canvas(false), unloaded(false) {}
+    // A small image from Mods is made when first drawn (texture()): Lost
+    // Edition registers 40 deck skin sheets (12 MB) that show only if picked.
+    // Until then it keeps a copy of the file's bytes (as LÖVE's Image, it
+    // doesn't see later changes to the ImageData).
+    std::vector<u8> lazyFile;
+    std::string lazyName;
+    gfx::Filter lazyMin, lazyMag;   // filters and wraps set before it's made
+    gfx::Wrap lazyWrapS, lazyWrapT;
+    double lazyRetry;               // after a failure: when to try again
+    TextureObject()
+        : tex(NULL), pw(0), ph(0), dpi(1), mipmaps(false), canvas(false), unloaded(false),
+          lazyMin(gfx::FILTER_LINEAR), lazyMag(gfx::FILTER_LINEAR), lazyWrapS(gfx::WRAP_CLAMP),
+          lazyWrapT(gfx::WRAP_CLAMP), lazyRetry(0) {}
+    // The texture to draw with, made now if it's waiting for first use; NULL
+    // if it can't be made (yet).
+    gfx::Texture* texture();
     ~TextureObject() {
         if (!tex) return;
         if (!unloaded) {
             g_textureMemory -= bytes();
+            if (canvas) g_canvasMemory -= bytes();
             --(canvas ? g_canvasCount : g_imageCount);
         }
         if (g_dev) g_dev->destroyTexture(tex);
@@ -105,6 +124,7 @@ public:
     // Call once tex is set.
     void counted() {
         g_textureMemory += bytes();
+        if (canvas) g_canvasMemory += bytes();
         ++(canvas ? g_canvasCount : g_imageCount);
     }
     double bytes() const { return (double)pw * ph * 4 * (mipmaps ? 4.0 / 3.0 : 1.0); }
@@ -113,6 +133,31 @@ public:
 };
 
 class Image : public TextureObject {};
+
+gfx::Texture* TextureObject::texture() {
+    if (tex || lazyFile.empty() || unloaded) return tex;
+    double now = plat::getTime();
+    if (now < lazyRetry) return NULL;
+    int w = 0, h = 0, comp = 0;
+    u8* px = stbi_load_from_memory(&lazyFile[0], (int)lazyFile.size(), &w, &h, &comp, 4);
+    if (!px || w != pw || h != ph) {
+        if (px) stbi_image_free(px);
+        plat::log("[graphics] could not decode %s again", lazyName.c_str());
+        lazyRetry = now + 1e9;
+        return NULL;
+    }
+    tex = g_dev->createTexture(pw, ph, px, false);
+    stbi_image_free(px);
+    if (!tex) {
+        if (lazyRetry == 0) plat::log("[graphics] no memory for %s yet (%dx%d)", lazyName.c_str(), pw, ph);
+        lazyRetry = now + 0.5;
+        return NULL;
+    }
+    counted();
+    g_dev->setTextureParams(tex, lazyMin, lazyMag, lazyWrapS, lazyWrapT);
+    std::vector<u8>().swap(lazyFile);
+    return tex;
+}
 class Canvas : public TextureObject {};
 
 class Quad : public Object {
@@ -254,7 +299,7 @@ void flush() {
     if (g_batchCount == 0) return;
     gfx::Shader* sh = g_state.shader.get() ? g_state.shader->sh : NULL;
     gfx::Texture* tex = g_batchTex ? g_batchTex : g_white;
-    if (sh && g_state.shader->standIn.get() && g_state.shader->standIn->tex && !g_state.shader->standIn->unloaded)
+    if (sh && g_state.shader->standIn.get() && g_state.shader->standIn->texture() && !g_state.shader->standIn->unloaded)
         tex = g_state.shader->standIn->tex;
     g_dev->drawTriangles(&g_batch[0], g_batchCount, tex, sh, g_state.blend);
     g_vertices += g_batchCount;
@@ -667,14 +712,19 @@ int t_setFilter(lua_State* L) {
     TextureObject* t = checkTexture(L, 1);
     gfx::Filter mi = parseFilter(L, 2);
     gfx::Filter ma = lua_isnoneornil(L, 3) ? mi : parseFilter(L, 3);
+    if (!t->tex) {
+        t->lazyMin = mi;
+        t->lazyMag = ma;
+        return 0;
+    }
     flush();
     g_dev->setTextureParams(t->tex, mi, ma, t->tex->wrapS, t->tex->wrapT);
     return 0;
 }
 int t_getFilter(lua_State* L) {
     TextureObject* t = checkTexture(L, 1);
-    lua_pushstring(L, filterName(t->tex->minFilter));
-    lua_pushstring(L, filterName(t->tex->magFilter));
+    lua_pushstring(L, filterName(t->tex ? t->tex->minFilter : t->lazyMin));
+    lua_pushstring(L, filterName(t->tex ? t->tex->magFilter : t->lazyMag));
     lua_pushnumber(L, 1);
     return 3;
 }
@@ -682,14 +732,19 @@ int t_setWrap(lua_State* L) {
     TextureObject* t = checkTexture(L, 1);
     gfx::Wrap ws = parseWrap(L, 2);
     gfx::Wrap wt = lua_isnoneornil(L, 3) ? ws : parseWrap(L, 3);
+    if (!t->tex) {
+        t->lazyWrapS = ws;
+        t->lazyWrapT = wt;
+        return 0;
+    }
     flush();
     g_dev->setTextureParams(t->tex, t->tex->minFilter, t->tex->magFilter, ws, wt);
     return 0;
 }
 int t_getWrap(lua_State* L) {
     TextureObject* t = checkTexture(L, 1);
-    lua_pushstring(L, wrapName(t->tex->wrapS));
-    lua_pushstring(L, wrapName(t->tex->wrapT));
+    lua_pushstring(L, wrapName(t->tex ? t->tex->wrapS : t->lazyWrapS));
+    lua_pushstring(L, wrapName(t->tex ? t->tex->wrapT : t->lazyWrapT));
     return 2;
 }
 int t_noop(lua_State* L) {
@@ -801,7 +856,7 @@ int sh_send(lua_State* L) {
     if (u->type == gfx::UNIFORM_SAMPLER) {
         TextureObject* t = checkTexture(L, 3);
         if (g_state.shader.get() == s) flush();
-        s->sh->setUniformTexture(ui, t->tex);
+        s->sh->setUniformTexture(ui, t->texture());
         if (ui == s->sh->mainStandIn) s->standIn = t;
         return 0;
     }
@@ -1083,6 +1138,18 @@ bool fromMods(const std::string& name) {
            (name[dir.size()] == '/' || name[dir.size()] == '\\');
 }
 
+// Frees what's waiting to be freed: Lua's garbage (its finalizers destroy
+// textures) and what the renderer holds until frames are drawn.
+void reclaimMemory(lua_State* L) {
+    flush();   // the batch may use a texture the collector frees
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    g_dev->reclaimMemory();
+}
+
+// Images from Mods up to this size are made when first drawn.
+const size_t kLazyImageBytes = 1024 * 1024;
+
 // newImage(path | FileData | ImageData [, settings])
 int w_newImage(lua_State* L) {
     int w = 0, h = 0, comp = 0;
@@ -1128,11 +1195,32 @@ int w_newImage(lua_State* L) {
     img->ph = h;
     img->dpi = dpi;
     img->mipmaps = mipmaps;
+    if (given.get() && !mipmaps && !given->changed && !given->source.empty() && fromMods(name) &&
+        (size_t)w * h * 4 <= kLazyImageBytes) {
+        img->lazyFile = given->source;
+        img->lazyName = name;
+        given->compact();
+        luax_pushobject(L, "Image", img);
+        img->release();
+        return 1;
+    }
     img->tex = g_dev->createTexture(w, h, pixels ? pixels : &given->px[0], mipmaps);
+    if (!img->tex) {
+        // Out of memory: what the garbage collector and the renderer hold for
+        // freeing goes now, and it's tried again.
+        plat::log("[graphics] no memory for %s (%dx%d): collecting and trying again", name.c_str(), w, h);
+        reclaimMemory(L);
+        img->tex = g_dev->createTexture(w, h, pixels ? pixels : &given->px[0], mipmaps);
+    }
     if (pixels) stbi_image_free(pixels);
     if (!img->tex) {
         // Out of graphics memory, most likely: an error screen, not a crash.
         img->release();
+        if (fromMods(name))
+            return luaL_error(L,
+                              "Not enough memory for %s. The mods in the Mods folder need more memory than the "
+                              "console has: remove some of them.",
+                              name.c_str());
         return luaL_error(L, "Could not create image %dx%d (%.0f MB of textures in use)", w, h,
                           g_textureMemory / (1024.0 * 1024.0));
     }
@@ -1643,8 +1731,10 @@ int w_draw(lua_State* L) {
         if (t == (TextureObject*)g_state.canvas.get())
             return luaL_error(L, "Cannot render a Canvas to itself!");
         Quad* q = (Quad*)luax_toobject(L, 2, "Quad");
+        gfx::Texture* tx = t->texture();
+        if (!tx) return 0;   // a small mod image there's no memory for yet
         Matrix m = g_transform * readTransform(L, q ? 3 : 2);
-        useTexture(t->tex);
+        useTexture(tx);
         if (q) {
             float u0 = (float)(q->x / q->sw), v0 = (float)(q->y / q->sh);
             float u1 = (float)((q->x + q->w) / q->sw), v1 = (float)((q->y + q->h) / q->sh);
@@ -2087,6 +2177,49 @@ int w_freeMemory(lua_State* L) {
     return 1;
 }
 
+// Extension: love.graphics._b360_memory(): a table of where memory goes, in
+// bytes: free (the title's free physical memory, if known), heap and
+// heap_held (the C heap: in use, and taken from the system), lua_slabs
+// (Lua's small-object slabs, kept at their peak), images, canvases (made;
+// canvases get memory on first use), canvases_asked, sounds (decoded
+// effects) and music (encoded, streamed).
+int w_memory(lua_State* L) {
+    lua_newtable(L);
+    double mb = plat::freeMemoryMB();
+    if (mb >= 0) {
+        lua_pushnumber(L, mb * 1048576.0);
+        lua_setfield(L, -2, "free");
+    }
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+    struct mallinfo2 mi = mallinfo2();
+#else
+    struct mallinfo mi = mallinfo();
+#endif
+    lua_pushnumber(L, (double)mi.uordblks + (double)mi.hblkhd);
+    lua_setfield(L, -2, "heap");
+    lua_pushnumber(L, (double)mi.arena + (double)mi.hblkhd);
+    lua_setfield(L, -2, "heap_held");
+    lua_pushnumber(L, (double)luaSlabBytes());
+    lua_setfield(L, -2, "lua_slabs");
+    lua_pushnumber(L, g_textureMemory - g_canvasMemory);
+    lua_setfield(L, -2, "images");
+#ifdef B360_RENDER_THREAD
+    lua_pushnumber(L, g_threaded ? (double)gfx::g_madeTargetBytes : g_canvasMemory);
+#else
+    lua_pushnumber(L, g_canvasMemory);
+#endif
+    lua_setfield(L, -2, "canvases");
+    lua_pushnumber(L, g_canvasMemory);
+    lua_setfield(L, -2, "canvases_asked");
+    size_t decoded = 0, encoded = 0;
+    soundMemory(decoded, encoded);
+    lua_pushnumber(L, (double)decoded);
+    lua_setfield(L, -2, "sounds");
+    lua_pushnumber(L, (double)encoded);
+    lua_setfield(L, -2, "music");
+    return 1;
+}
+
 int w_getStats(lua_State* L) {
     lua_newtable(L);
     lua_pushinteger(L, g_drawCallsLast);
@@ -2249,6 +2382,7 @@ const luaL_Reg kFuncs[] = {
     {"_b360_newParticleList", w_newParticleList}, {"_b360_particlesAdopt", w_particlesAdopt},
     {"_b360_particlesMove", w_particlesMove}, {"_b360_particlesDraw", w_particlesDraw},
     {"_b360_unloadImages", w_unloadImages}, {"_b360_freeMemory", w_freeMemory},
+    {"_b360_memory", w_memory},
     {"setStencilTest", w_none}, {"stencil", w_none}, {"flushBatch", w_none}, {"discard", w_none},
     {NULL, NULL}};
 
@@ -2287,6 +2421,7 @@ bool initGraphics(int width, int height) {
     if (g_dev && renderThreadWanted()) {
         plat::log("[graphics] drawing on a render thread");
         g_dev = gfx::createThreadedDevice(g_dev, 2);
+        g_threaded = true;
     }
 #endif
     if (!g_dev || !g_dev->init(width, height)) return false;

@@ -7,11 +7,13 @@
 #include "modules.h"
 #include "filesystem.h"
 #include "data_objects.h"
+#include "lovely.h"
 
 #include <math.h>
 #include <string.h>
 #include <algorithm>
 #include <map>
+#include <set>
 
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
@@ -419,11 +421,30 @@ StreamData* loadStreamData(const std::string& path, std::string& err, const std:
     return sd;
 }
 
+// With mods, memory is short: the game's own long sounds (three fire loops,
+// the organ, the intro pad, the splash build-up: 32 MB decoded) stream as
+// its music does. Balatro loads every sound but the music as "static" up
+// front. Returns whether path is one of them; reads it the first time.
+bool longGameSound(const std::string& path) {
+    static std::set<std::string> longOnes, shortOnes;
+    {
+        plat::Lock lock(cacheMutex());
+        if (longOnes.count(path)) return true;
+        if (shortOnes.count(path) || bufferCache().count(path)) return false;
+    }
+    std::vector<u8> file;
+    bool isLong = fs::read(path, file) && longOgg(file);
+    plat::Lock lock(cacheMutex());
+    (isLong ? longOnes : shortOnes).insert(path);
+    return isLong;
+}
+
 // Returns a new Source reference; raises a Lua error on failure (no locks held).
 Source* newSourceFromFile(lua_State* L, const std::string& path, bool isStatic,
                           const std::vector<u8>* bytes = NULL, FileData* owner = NULL) {
     std::string err;
     if (isStatic && bytes && longOgg(*bytes)) isStatic = false;
+    if (isStatic && !bytes && lovely::active() && longGameSound(path)) isStatic = false;
     Source* s = new Source;
     s->isStatic = isStatic;
     if (isStatic) {
@@ -696,6 +717,15 @@ void open_audio(lua_State* L) {
 void shutdownAudio() {
     if (g_audioStarted) plat::audioStop();
     g_audioStarted = false;
+}
+
+void soundMemory(size_t& decoded, size_t& encoded) {
+    decoded = encoded = 0;
+    plat::Lock lock(cacheMutex());
+    for (std::map<std::string, Ref<SoundBuffer> >::iterator it = bufferCache().begin(); it != bufferCache().end(); ++it)
+        decoded += it->second->samples.size() * sizeof(i16);
+    for (std::map<std::string, Ref<StreamData> >::iterator it = streamCache().begin(); it != streamCache().end(); ++it)
+        encoded += it->second->bytes().size();
 }
 
 }  // namespace rt

@@ -135,12 +135,17 @@ private:
     std::vector<void*> chunks;
 };
 
+// Bytes of slab regions all Lua states hold (they're kept for reuse, so this
+// is the small-object peak), for memory reports.
+size_t g_slabRegionBytes = 0;
+
 class SlabPool {
 public:
     enum { SLAB = 64 * 1024, REGION_SLABS = 16 };
 
     SlabPool() : empty(NULL), regionNext(NULL), regionEnd(NULL) { memset(partial, 0, sizeof(partial)); }
     ~SlabPool() {
+        g_slabRegionBytes -= regions.size() * (size_t)REGION_SLABS * SLAB;
         for (size_t i = 0; i < regions.size(); ++i) {
 #ifdef __XSDK__
             if (regionLarge[i]) {
@@ -249,6 +254,7 @@ private:
                 if (!raw) raw = (char*)malloc((size_t)REGION_SLABS * SLAB + SLAB);
                 if (!raw) return NULL;
                 regions.push_back(raw);
+                g_slabRegionBytes += (size_t)REGION_SLABS * SLAB;
                 regionLarge.push_back(large);
                 regionNext = (char*)(((size_t)raw + SLAB - 1) & ~(size_t)(SLAB - 1));
                 regionEnd = regionNext + (size_t)REGION_SLABS * SLAB;
@@ -313,6 +319,8 @@ lua_State* newRawLuaState() {
     return L;
 #endif
 }
+
+size_t luaSlabBytes() { return g_slabRegionBytes; }
 
 void closeLuaState(lua_State* L) {
     void* ud = NULL;

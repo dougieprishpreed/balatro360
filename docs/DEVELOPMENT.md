@@ -130,6 +130,11 @@ return {
     B360_RENDER_THREAD = false, -- draw on the game's thread
     B360_LUA_LARGE_PAGES = false, -- Lua's small objects in 4 KB pages, not 64 KB
     B360_MODS = false,      -- ignore the Mods folder
+    B360_LOG_MEMORY = true, -- with each [perf] line, a [mem] line: where
+                            -- memory goes (Lua, C heap, images, canvases,
+                            -- sounds, music)
+    B360_MEMORY_RESERVE = 32, -- MB free below which Lua's garbage is
+                            -- collected harder (on PC: as if always short)
     B360_MOD_SPEEDUPS = false, -- leave out Balatro360's own patches to
                             -- Steamodded (src/lua/mod_speedups.toml), e.g. to
                             -- check whether a mod problem comes from them

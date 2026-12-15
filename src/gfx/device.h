@@ -123,6 +123,9 @@ public:
     }
     // Waits for the GPU and frees what was destroyed.
     virtual void collectGarbage() {}
+    // Frees now what was destroyed so far, recorded or not, for a retry
+    // when memory ran out.
+    virtual void reclaimMemory() { collectGarbage(); }
 
     // source: LÖVE-dialect GLSL (the contents of a .fs / .glsl file).
     // Returns NULL and fills err on failure.

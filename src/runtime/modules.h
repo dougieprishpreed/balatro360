@@ -42,6 +42,12 @@ void profilerStop();
 lua_State* newRawLuaState();
 void closeLuaState(lua_State* L);
 
+// For memory reports (love.graphics._b360_memory): bytes of Lua's slab
+// regions (lua_alloc.cpp), of decoded sound effects and of encoded music
+// (l_audio.cpp).
+size_t luaSlabBytes();
+void soundMemory(size_t& decoded, size_t& encoded);
+
 // Creates a fully initialised Lua state (all libraries + love modules).
 lua_State* newLuaState(bool mainThread);
 

@@ -26,6 +26,10 @@
 
 namespace gfx {
 
+// Bytes of canvases the render thread has given memory (they're made on first
+// use), for memory reports.
+extern volatile long g_madeTargetBytes;
+
 // Takes real, not initialised yet: its init() and every other call run on the
 // render thread, on hardware thread core.
 Device* createThreadedDevice(Device* real, int core);

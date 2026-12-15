@@ -8,6 +8,8 @@
 
 namespace gfx {
 
+volatile long g_madeTargetBytes = 0;
+
 namespace {
 
 const size_t kRenderStack = 4 * 1024 * 1024;   // glslang and xost compile shaders here
@@ -16,6 +18,7 @@ const float kMaxLerpMove = 192.0f;             // nor draws whose vertices move 
 const size_t kLookahead = 8;                   // draws of the packet before searched for a match
 const size_t kCopyLimit = 1024 * 1024;         // bigger textures are made at once, not copied
 const size_t kKeepBytes = 2 * 1024 * 1024;     // a spare packet's texture copies keep this much at most
+const double kShortMB = 24.0;                  // free memory below which textures are made at once
 
 class TTexture : public Texture {
 public:
@@ -26,10 +29,11 @@ public:
     // shader pair and stencil buffer, ~11 MB at 720p). One that can't be
     // made is tried again at its next use.
     bool lazyTarget;
+    bool madeTarget;     // counted in g_madeTargetBytes
     bool failLogged;
     u32 retryAt;         // after a failure: the replay it's tried again in
     int lazyParams[4];   // its filters and wraps, set before it's made
-    TTexture() : real(NULL), freed(false), lazyTarget(false), failLogged(false), retryAt(0) {
+    TTexture() : real(NULL), freed(false), lazyTarget(false), madeTarget(false), failLogged(false), retryAt(0) {
         lazyParams[0] = lazyParams[1] = (int)FILTER_LINEAR;
         lazyParams[2] = lazyParams[3] = (int)WRAP_CLAMP;
     }
@@ -153,14 +157,21 @@ public:
         TTexture* t = new TTexture;
         t->width = tw;
         t->height = th;
-        if (pixels && (size_t)tw * th * 4 >= kCopyLimit) {
-            // Made now rather than copied into the packet: the card atlases
-            // come to tens of MB while the game loads.
+        // Made now rather than copied into the packet: the card atlases come
+        // to tens of MB while the game loads. Small ones too when memory is
+        // short, so a failure comes back to the caller rather than leaving
+        // an image that draws nothing.
+        double freeMB = pixels ? plat::freeMemoryMB() : -1;
+        if (pixels && ((size_t)tw * th * 4 >= kCopyLimit || (freeMB >= 0 && freeMB < kShortMB))) {
             Job j(Job::CREATE_TEXTURE);
             j.tex = t;
             j.pixels = pixels;
             j.mipmaps = mipmaps;
             run(j);
+            if (!j.ok) {
+                delete t;
+                return NULL;
+            }
             return t;
         }
         Cmd& c = add(Cmd::CREATE_TEXTURE);
@@ -383,6 +394,22 @@ public:
         return j.ok;
     }
 
+    virtual void reclaimMemory() {
+        {
+            plat::Lock l(mu);
+            while (pending && !quit) cv.wait(mu);
+        }
+        Job j(Job::RECLAIM);
+        run(j);
+        ++recSerial;
+        Cmd& c = add(Cmd::TARGET);
+        c.tex = target;
+        Cmd& s = add(Cmd::SCISSOR);
+        s = scissor;
+        Cmd& m = add(Cmd::COLOR_MASK);
+        m.a = mask;
+    }
+
     virtual bool freeTexturesNow(Texture* const* list, int count) {
         {
             // The frame before may draw with them: the render thread takes
@@ -408,7 +435,7 @@ public:
 
 private:
     struct Job {
-        enum Kind { INIT, CREATE_SHADER, CREATE_TEXTURE, FREE_TEXTURES, GPU_PROFILE, READ_TARGET };
+        enum Kind { INIT, CREATE_SHADER, CREATE_TEXTURE, FREE_TEXTURES, GPU_PROFILE, READ_TARGET, RECLAIM };
         Kind kind;
         std::string source, err;
         Shader* shader;
@@ -523,6 +550,25 @@ private:
             rec->replayed = false;
             j.ok = j.tex && made(j.tex) && real->readTarget(j.tex->real, *j.out);
             break;
+        case Job::RECLAIM:
+            // As READ_TARGET, then what the packet destroyed is freed now
+            // (retire() later only deletes the handles).
+            replay(*rec, NULL, 0.0f);
+            rec->cmds.clear();
+            rec->bytes.clear();
+            rec->floats.clear();
+            rec->verts.clear();
+            rec->replayed = false;
+            for (size_t i = 0; i < rec->deadTextures.size(); ++i) {
+                TTexture* t = rec->deadTextures[i];
+                if (t->real) real->destroyTexture(t->real);
+                t->real = NULL;
+                if (t->madeTarget) g_madeTargetBytes -= (long)t->width * t->height * 4;
+                t->madeTarget = false;
+            }
+            real->collectGarbage();
+            j.ok = true;
+            break;
         }
     }
 
@@ -600,6 +646,7 @@ private:
         for (size_t i = 0; i < p->deadTextures.size(); ++i) {
             TTexture* t = p->deadTextures[i];
             if (t->real) real->destroyTexture(t->real);
+            if (t->madeTarget) g_madeTargetBytes -= (long)t->width * t->height * 4;
             delete t;
         }
         for (size_t i = 0; i < p->deadShaders.size(); ++i) {
@@ -722,6 +769,8 @@ private:
 #endif
         if (t->failLogged || logAll) plat::log("[gfx] canvas %dx%d made", t->width, t->height);
         t->lazyTarget = false;
+        t->madeTarget = true;
+        g_madeTargetBytes += (long)t->width * t->height * 4;
         real->setTextureParams(t->real, (Filter)t->lazyParams[0], (Filter)t->lazyParams[1], (Wrap)t->lazyParams[2],
                                (Wrap)t->lazyParams[3]);
         return true;

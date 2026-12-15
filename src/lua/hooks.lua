@@ -102,7 +102,7 @@ end
 
 -- Optional performance overlay / logging, for testing on hardware.
 local function install_perf_tools(cfg)
-	local log_perf = cfg.B360_LOG_PERF or cfg.B360_PROFILE
+	local log_perf = cfg.B360_LOG_PERF or cfg.B360_PROFILE or cfg.B360_LOG_MEMORY
 	if cfg.B360_PROFILE and love.graphics._b360_startProfiler then
 		love.graphics._b360_startProfiler(1, type(cfg.B360_PROFILE) == "number" and cfg.B360_PROFILE or 30)
 	end
@@ -159,6 +159,13 @@ local function install_perf_tools(cfg)
 					worst, collectgarbage("count") / 1024, mb and string.format(", %.0f MB free", mb) or ""))
 				print(string.format("[perf]   per frame: update %.1f ms, draw %.1f ms, present %.1f ms, %d draw calls, %d vertices",
 					upd * 1000 / frames, drw * 1000 / frames, pres * 1000 / frames, calls / frames, verts / frames))
+				if cfg.B360_LOG_MEMORY and graphics._b360_memory then
+					local m, M = graphics._b360_memory(), 1048576
+					print(string.format("[mem] %s Lua %.1f (slabs %.1f), C heap %.1f (held %.1f), images %.1f, canvases %.1f of %.1f, sounds %.1f, music %.1f",
+						m.free and string.format("%.0f free,", m.free / M) or "", collectgarbage("count") / 1024,
+						m.lua_slabs / M, m.heap / M, m.heap_held / M, m.images / M, m.canvases / M, m.canvases_asked / M,
+						m.sounds / M, m.music / M))
+				end
 			end
 			acc, worst, frames, window_start = 0, 0, 0, now
 			upd, drw, pres, calls, verts = 0, 0, 0, 0, 0
@@ -537,6 +544,54 @@ function B360.hand_size_changed(area)
 	return true
 end
 
+-- Game:draw (Steamodded's screen shaders): Steamodded's loop, except the last
+-- shader that applies draws to the screen, as the unmodded game draws its
+-- CRT pass (over the screen as love.run cleared it), instead of into a
+-- canvas that's then copied there. Which ones apply is asked first, in
+-- order, then they're drawn in order.
+local applying = {}
+function B360.screen_shaders(game)
+	local last_canvas = game.CANVAS
+	G.SHADER_CANVAS_A = G.SHADER_CANVAS_A or SMODS.create_canvas()
+	G.SHADER_CANVAS_B = G.SHADER_CANVAS_B or SMODS.create_canvas()
+	local n = 0
+	for _, key in ipairs(SMODS.ScreenShader.obj_buffer) do
+		local shader = SMODS.ScreenShaders[key]
+		if (shader.should_apply and shader:should_apply()) or (not shader.should_apply) then
+			n = n + 1
+			applying[n] = shader
+		end
+	end
+	for i = 1, n do
+		local shader = applying[i]
+		applying[i] = nil
+		local shader_object = G.SHADERS[shader.shader]
+		assert(shader_object, "Shader " .. shader.key .. " not found in G.SHADERS")
+		local current_canvas = (last_canvas == G.SHADER_CANVAS_A) and G.SHADER_CANVAS_B or G.SHADER_CANVAS_A
+		if shader.send_vars then
+			local vars = shader:send_vars()
+			for k, v in pairs(vars) do
+				shader_object:send(k, unpack((type(v) == "table" and v.array) and v.array or { v }))
+			end
+		end
+		if i == n and not G.AA_CANVAS then
+			love.graphics.setCanvas()
+			shader:draw(shader_object, last_canvas)
+			last_canvas = nil
+		else
+			love.graphics.setCanvas(current_canvas)
+			shader:draw(shader_object, last_canvas)
+			last_canvas = current_canvas
+		end
+	end
+	love.graphics.setCanvas()
+	love.graphics.setShader()
+	if last_canvas then
+		love.graphics.clear({ 0, 0, 0, 1 })
+		love.graphics.draw(last_canvas, 0, 0)
+	end
+end
+
 -- Card:draw (Steamodded's): the draw steps in SMODS.DrawStep.obj_buffer's
 -- order, as Steamodded runs them. For a step using Steamodded's own checks,
 -- whether it applies depends on the layer and its conditions (vortex,
@@ -790,6 +845,50 @@ local function reuse_canvases_on_resize()
 	end
 end
 
+-- Balatro's nuGC (each frame) gives Lua's collector 0.3 ms and collects in
+-- full only past 300 MB of Lua heap, a PC figure. With mods there's more
+-- garbage a frame and the console's CPU gets through less of it, so the heap
+-- swung between 15 and 31 MB in a console run at 5 MB free; and Lua keeps
+-- the memory it grew into (lua_alloc.cpp), so each new peak is taken for
+-- good. Below B360_MEMORY_RESERVE MB free (32), the collector gets four
+-- times the time, and a full collection runs when the heap has grown by a
+-- quarter since the last one (2 s apart at most often). The reserve
+-- needs the console's free memory; on PC, B360_MEMORY_RESERVE set acts as
+-- if memory were always short, for testing.
+local function install_memory_guard(cfg)
+	if type(nuGC) ~= "function" then return end
+	local free_mb = love.graphics._b360_freeMemory
+	local reserve = type(cfg.B360_MEMORY_RESERVE) == "number" and cfg.B360_MEMORY_RESERVE or 32
+	if not (free_mb and free_mb()) then
+		if type(cfg.B360_MEMORY_RESERVE) ~= "number" then return end
+		free_mb = function() return reserve / 2 end
+	end
+	local orig = nuGC
+	local frames, mb, last_full, base, logged = 0, 1e9, -1e9, collectgarbage("count"), -1e9
+	nuGC = function(time_budget, memory_ceiling, disable_otherwise)
+		frames = frames + 1
+		if frames % 15 == 1 then mb = free_mb() or 1e9 end
+		if mb < reserve then
+			local now = love.timer.getTime()
+			local kb = collectgarbage("count")
+			if kb > base * 1.25 + 1024 and now - last_full > 2 then
+				if now - logged > 60 then
+					logged = now
+					print(string.format("[mem] %.0f MB free (reserve %d): collecting Lua's garbage in full (heap %.1f MB)",
+						mb, reserve, kb / 1024))
+				end
+				last_full = now
+				collectgarbage("collect")
+				base = collectgarbage("count")
+				if disable_otherwise then collectgarbage("stop") end
+				return
+			end
+			time_budget = (time_budget or 3e-4) * 4
+		end
+		return orig(time_budget, memory_ceiling, disable_otherwise)
+	end
+end
+
 -- Called by boot.lua after main.lua (and every module it requires) loaded.
 function love._b360_postmain()
 	if modded() then
@@ -838,6 +937,7 @@ function love._b360_postmain()
 		love.graphics._b360_setSafeArea(cfg.B360_SAFE_AREA)
 	end
 	reuse_canvases_on_resize()
+	install_memory_guard(cfg)
 	apply_frame_rate(cfg)
 	install_perf_tools(cfg)
 	install_shader_hooks(cfg)
