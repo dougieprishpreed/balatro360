@@ -738,6 +738,58 @@ local function apply_stick_config(cfg)
 	end
 end
 
+-- love.resize: Balatro calls it at every stage change (the main menu, a
+-- run) and makes its screen canvas again; Steamodded makes two shader
+-- canvases and a stencil buffer there too. The old ones stay in memory
+-- until the garbage collector frees them, so each change briefly needed
+-- both sets (~3.6 MB a canvas at 720p): a console run with mods, at 5 MB
+-- free, left the screen black after Exit to Menu. The console's screen
+-- never changes size, so a canvas asked for there with the size and
+-- format of one being replaced is that one, handed back. A canvas made
+-- there and later kept elsewhere is never replaced by these, so handing
+-- one back can't take it from anything.
+local function reuse_canvases_on_resize()
+	local orig = love.resize
+	if type(orig) ~= "function" then return end
+	local made_here = setmetatable({}, { __mode = "k" })   -- canvas -> format
+	love.resize = function(...)
+		local spare = {}
+		local function keep(c)
+			if made_here[c] then spare[#spare + 1] = c end
+		end
+		if G then
+			keep(G.CANVAS)
+			keep(G.AA_CANVAS)
+			keep(G.SHADER_CANVAS_A)
+			keep(G.SHADER_CANVAS_B)
+		end
+		if SMODS then keep(SMODS.stencil_canvas) end
+		local newCanvas = love.graphics.newCanvas
+		love.graphics.newCanvas = function(w, h, settings, ...)
+			local gw, gh = love.graphics.getDimensions()
+			local dpi = type(settings) == "table" and settings.dpiscale or 1
+			local fmt = type(settings) == "table" and settings.format or "normal"
+			local pw = math.floor((w or gw) * dpi + 0.5)
+			local ph = math.floor((h or gh) * dpi + 0.5)
+			for i = 1, #spare do
+				local c = spare[i]
+				local cw, ch = c:getPixelDimensions()
+				if cw == pw and ch == ph and made_here[c] == fmt and c:getDPIScale() == dpi then
+					table.remove(spare, i)
+					return c
+				end
+			end
+			local c = newCanvas(w, h, settings, ...)
+			made_here[c] = fmt
+			return c
+		end
+		local ok, a, b = pcall(orig, ...)
+		love.graphics.newCanvas = newCanvas
+		if not ok then error(a, 0) end
+		return a, b
+	end
+end
+
 -- Called by boot.lua after main.lua (and every module it requires) loaded.
 function love._b360_postmain()
 	if modded() then
@@ -785,6 +837,7 @@ function love._b360_postmain()
 	if type(cfg.B360_SAFE_AREA) == "number" and love.graphics._b360_setSafeArea then
 		love.graphics._b360_setSafeArea(cfg.B360_SAFE_AREA)
 	end
+	reuse_canvases_on_resize()
 	apply_frame_rate(cfg)
 	install_perf_tools(cfg)
 	install_shader_hooks(cfg)

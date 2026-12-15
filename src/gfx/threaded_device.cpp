@@ -21,7 +21,18 @@ class TTexture : public Texture {
 public:
     Texture* real;
     bool freed;   // by freeTexturesNow: not made, nor drawn
-    TTexture() : real(NULL), freed(false) {}
+    // A canvas gets its memory when first drawn into, drawn or read: mods
+    // make full-screen canvases that may never be (Steamodded's screen
+    // shader pair and stencil buffer, ~11 MB at 720p). One that can't be
+    // made is tried again at its next use.
+    bool lazyTarget;
+    bool failLogged;
+    u32 retryAt;         // after a failure: the replay it's tried again in
+    int lazyParams[4];   // its filters and wraps, set before it's made
+    TTexture() : real(NULL), freed(false), lazyTarget(false), failLogged(false), retryAt(0) {
+        lazyParams[0] = lazyParams[1] = (int)FILTER_LINEAR;
+        lazyParams[2] = lazyParams[3] = (int)WRAP_CLAMP;
+    }
 };
 
 class TShader : public Shader {
@@ -103,7 +114,7 @@ public:
         : real(r), core(c), w(0), h(0), rec(new Packet), recSerial(1), target(NULL), pending(NULL), quit(false),
           job(NULL),
           jobDone(false), interval(1), interpolate(false), shotWanted(false), shotReady(false), thread(NULL),
-          prev(NULL), realInterval(1), shootInterpolated(false) {
+          prev(NULL), realInterval(1), shootInterpolated(false), targetMissing(false), replays(0) {
         memset(&scissor, 0, sizeof(scissor));
         scissor.op = Cmd::SCISSOR;
         mask = 15;
@@ -444,6 +455,8 @@ private:
     Packet* prev;         // the last packet replayed, the source of interpolation
     int realInterval;
     bool shootInterpolated;
+    bool targetMissing;   // replay: the bound canvas couldn't be made
+    u32 replays;
     std::vector<Vertex> lerped;
     std::vector<float> lerpedUniforms;
 
@@ -508,7 +521,7 @@ private:
             rec->floats.clear();
             rec->verts.clear();
             rec->replayed = false;
-            j.ok = j.tex && j.tex->real && real->readTarget(j.tex->real, *j.out);
+            j.ok = j.tex && made(j.tex) && real->readTarget(j.tex->real, *j.out);
             break;
         }
     }
@@ -612,6 +625,8 @@ private:
             }
         }
         size_t next = 0;   // the first of from's draws not matched yet
+        targetMissing = false;
+        ++replays;
         for (size_t i = 0; i < p.cmds.size(); ++i) {
             Cmd& c = p.cmds[i];
             switch (c.op) {
@@ -620,7 +635,7 @@ private:
                     c.tex->real = real->createTexture(c.a, c.b, c.n ? &p.bytes[c.at] : NULL, c.c != 0);
                 break;
             case Cmd::CREATE_TARGET:
-                if (first) c.tex->real = real->createRenderTarget(c.a, c.b);
+                if (first) c.tex->lazyTarget = true;
                 break;
             case Cmd::UPDATE_TEXTURE:
                 if (first && c.tex->real) real->updateTexture(c.tex->real, c.a, c.b, c.c, c.d, &p.bytes[c.at]);
@@ -628,6 +643,12 @@ private:
             case Cmd::TEXTURE_PARAMS:
                 if (first && c.tex->real)
                     real->setTextureParams(c.tex->real, (Filter)c.a, (Filter)c.b, (Wrap)c.c, (Wrap)c.d);
+                else if (first && c.tex->lazyTarget) {
+                    c.tex->lazyParams[0] = c.a;
+                    c.tex->lazyParams[1] = c.b;
+                    c.tex->lazyParams[2] = c.c;
+                    c.tex->lazyParams[3] = c.d;
+                }
                 break;
             case Cmd::DESTROY_TEXTURE:
                 if (first) p.deadTextures.push_back(c.tex);
@@ -635,8 +656,15 @@ private:
             case Cmd::DESTROY_SHADER:
                 if (first) p.deadShaders.push_back(c.sh);
                 break;
-            case Cmd::TARGET: real->setRenderTarget(c.tex ? c.tex->real : NULL); break;
-            case Cmd::CLEAR: real->clear(c.f[0], c.f[1], c.f[2], c.f[3]); break;
+            case Cmd::TARGET:
+                // A canvas that couldn't be made: what's drawn into it is
+                // left out, rather than drawn on the screen.
+                targetMissing = c.tex && !made(c.tex);
+                real->setRenderTarget(c.tex && !targetMissing ? c.tex->real : NULL);
+                break;
+            case Cmd::CLEAR:
+                if (!targetMissing) real->clear(c.f[0], c.f[1], c.f[2], c.f[3]);
+                break;
             case Cmd::SCISSOR: real->setScissor(c.a != 0, c.b, c.c, c.d, c.e); break;
             case Cmd::COLOR_MASK:
                 real->setColorMask((c.a & 1) != 0, (c.a & 2) != 0, (c.a & 4) != 0, (c.a & 8) != 0);
@@ -645,7 +673,7 @@ private:
             case Cmd::DRAW: {
                 TShader* s = c.sh;
                 Shader* rs = s ? s->real : NULL;
-                if (!c.tex->real || (s && !rs)) break;
+                if (targetMissing || !made(c.tex) || (s && !rs)) break;
                 if (rs) rs->halfRes = c.c != 0;
                 const Vertex* v = &p.verts[c.at];
                 if (from) v = lerpDraw(p, c, *from, fromDraws, next, t);
@@ -655,6 +683,48 @@ private:
             }
         }
         p.replayed = true;
+    }
+
+    // t's texture, made now if it's a canvas not used before.
+    bool made(TTexture* t) {
+        if (t->real) return true;
+        if (!t->lazyTarget || t->freed) return false;
+        // After a failure, tried again every half second or so, once there
+        // looks to be room (each failed try logs in the backend).
+        if (t->failLogged) {
+            if ((int)(replays - t->retryAt) < 0) return false;
+            t->retryAt = replays + 30;
+            double free = plat::freeMemoryMB();
+            if (free >= 0 && free < (double)t->width * t->height * 4 / 1048576.0 + 1.0) return false;
+        }
+#ifndef __XSDK__
+        // Host tests: B360_FAIL_CANVASES=n fails the first n attempts.
+        static int failLeft = getenv("B360_FAIL_CANVASES") ? atoi(getenv("B360_FAIL_CANVASES")) : 0;
+        if (failLeft > 0) {
+            --failLeft;
+            if (!t->failLogged) plat::log("[gfx] canvas %dx%d: no memory for it yet", t->width, t->height);
+            t->failLogged = true;
+            t->retryAt = replays + 30;
+            return false;
+        }
+#endif
+        t->real = real->createRenderTarget(t->width, t->height);
+        if (!t->real) {
+            if (!t->failLogged) plat::log("[gfx] canvas %dx%d: no memory for it yet", t->width, t->height);
+            t->failLogged = true;
+            t->retryAt = replays + 30;
+            return false;
+        }
+#ifndef __XSDK__
+        static bool logAll = getenv("B360_CANVAS_LOG") != NULL;   // host tests
+#else
+        const bool logAll = false;
+#endif
+        if (t->failLogged || logAll) plat::log("[gfx] canvas %dx%d made", t->width, t->height);
+        t->lazyTarget = false;
+        real->setTextureParams(t->real, (Filter)t->lazyParams[0], (Filter)t->lazyParams[1], (Wrap)t->lazyParams[2],
+                               (Wrap)t->lazyParams[3]);
+        return true;
     }
 
     void replayUniforms(const Packet& p, const Cmd& c, const Packet* from,
