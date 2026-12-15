@@ -201,6 +201,7 @@ void sleep(double seconds) {
 }
 
 double freeMemoryMB() { return -1; }
+bool titleMemory(TitleMemory&) { return false; }
 
 u64 unixTime() {
     // B360_FIXED_TIME pins os.time() (Balatro seeds new runs from it), so

@@ -181,6 +181,8 @@ double freeMemoryMB() {
     return ms.dwAvailPhys / (1024.0 * 1024.0);
 }
 
+bool titleMemory(TitleMemory&) { return false; }
+
 u64 unixTime() {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);

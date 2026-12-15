@@ -2217,6 +2217,21 @@ int w_memory(lua_State* L) {
     lua_setfield(L, -2, "sounds");
     lua_pushnumber(L, (double)encoded);
     lua_setfield(L, -2, "music");
+    plat::TitleMemory tm;
+    if (plat::titleMemory(tm)) {
+        // the kernel's count of the title's pages by use, in bytes
+        lua_newtable(L);
+        const struct { const char* name; double mb; } parts[] = {
+            {"total", tm.total}, {"available", tm.available}, {"image", tm.image}, {"stacks", tm.stacks},
+            {"heap", tm.heap}, {"physical", tm.physical}, {"virtual", tm.virt}, {"pool", tm.pool},
+            {"page_tables", tm.pageTables}, {"cache", tm.cache},
+        };
+        for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+            lua_pushnumber(L, parts[i].mb * 1048576.0);
+            lua_setfield(L, -2, parts[i].name);
+        }
+        lua_setfield(L, -2, "title");
+    }
     return 1;
 }
 

@@ -238,6 +238,27 @@ double freeMemoryMB() {
     return st.title.available_pages * (4096.0 / (1024.0 * 1024.0));   // 4 KB pages
 }
 
+bool titleMemory(TitleMemory& out) {
+    MM_QUERY_STATISTICS_RESULT st;
+    memset(&st, 0, sizeof(st));
+    st.size = sizeof(st);
+    if (!NT_SUCCESS(MmQueryStatistics(&st))) return false;
+    const double mb = 4096.0 / (1024.0 * 1024.0);
+    const MM_QUERY_STATISTICS_SECTION& t = st.title;
+    out.available = t.available_pages * mb;
+    out.image = t.image_pages * mb;
+    out.stacks = t.stack_pages * mb;
+    out.heap = t.heap_pages * mb;
+    out.physical = t.physical_pages * mb;
+    out.virt = t.virtual_pages * mb;
+    out.pool = t.pool_pages * mb;
+    out.pageTables = t.page_table_pages * mb;
+    out.cache = t.cache_pages * mb;
+    out.total = out.available + out.image + out.stacks + out.heap + out.physical + out.virt + out.pool + out.pageTables +
+                out.cache;
+    return true;
+}
+
 u64 unixTime() {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);

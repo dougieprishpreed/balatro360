@@ -45,6 +45,12 @@ u64 unixTime();            // wall clock seconds since 1970 (for os.time)
 
 // ------------------------------------------------------------------- memory
 double freeMemoryMB();     // the title's free physical memory; -1 if unknown
+// Where the title's memory is, in MB, as the kernel counts it (pages by use);
+// false where the platform can't tell.
+struct TitleMemory {
+    double total, available, image, stacks, heap, physical, virt, pool, pageTables, cache;
+};
+bool titleMemory(TitleMemory& out);
 
 // ------------------------------------------------------------------ threads
 typedef void (*ThreadFunc)(void* arg);

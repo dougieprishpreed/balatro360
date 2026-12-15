@@ -165,6 +165,12 @@ local function install_perf_tools(cfg)
 						m.free and string.format("%.0f free,", m.free / M) or "", collectgarbage("count") / 1024,
 						m.lua_slabs / M, m.heap / M, m.heap_held / M, m.images / M, m.canvases / M, m.canvases_asked / M,
 						m.sounds / M, m.music / M))
+					local t = m.title
+					if t then
+						print(string.format("[mem] title %.0f: available %.0f, image %.1f, stacks %.1f, heap %.1f, physical %.1f, virtual %.1f, pool %.1f, page tables %.1f, cache %.1f",
+							t.total / M, t.available / M, t.image / M, t.stacks / M, t.heap / M, t.physical / M, t.virtual / M,
+							t.pool / M, t.page_tables / M, t.cache / M))
+					end
 				end
 			end
 			acc, worst, frames, window_start = 0, 0, 0, now
@@ -599,15 +605,36 @@ end
 -- other than enhancement checks, and through the game state and blind;
 -- other answers are refreshed within 15 frames.
 local enh = { version = 0, seen = -1, frames = 0 }
-local function enh_changed(...)
+-- Every change that drops every answer comes through here. B360.enh_trace
+-- (a test mod can set it) is told what each change was.
+local function bump(what, obj)
 	enh.version = enh.version + 1
-	return ...
+	if B360.enh_trace then B360.enh_trace(what, obj) end
 end
 -- A playing card's own change (dealt, discarded, enhanced, given an edition
--- or seal) drops only its own answer, as Steamodded's own invalidation does;
--- anything else (jokers, consumables, vouchers) drops every answer.
+-- or seal) drops only its own answer, as Steamodded's own invalidation does.
+-- A change to a joker, consumable or voucher in play drops every answer;
+-- cards elsewhere (shop, packs, the booster being opened) aren't asked in
+-- enhancement checks, so their changes drop nothing.
 local function playing(card)
 	return type(card) == "table" and card.playing_card ~= nil
+end
+local function in_play(card)
+	if type(card) ~= "table" then return true end
+	local area = card.area
+	return card.added_to_deck or area == G.jokers or area == G.consumeables or area == G.vouchers
+end
+local function in_play_area(area)
+	return area == G.jokers or area == G.consumeables or area == G.vouchers
+end
+-- Calculations that only ask (as Steamodded's getter contexts do): previews
+-- of the selected hand, debuff and flip checks, which card a pack makes.
+-- Any other calculation (scoring, joker effects, opening a pack) drops
+-- every answer.
+local function query(context)
+	return context.check_enhancement or context.mod_probability or context.fix_probability
+		or context.evaluate_poker_hand or context.modify_scoring_hand or (context.debuff_hand and context.check)
+		or context.debuff_card or context.stay_flipped or context.create_booster_card
 end
 local function forget(card, ...)
 	local data = SMODS.enh_cache.data
@@ -619,13 +646,18 @@ local function enh_watch()
 	local function wrap_card(name)
 		local f = Card[name]
 		if type(f) ~= "function" then return end
+		local label = "Card:" .. name
+		local function after(self, ...)
+			if in_play(self) then bump(label, self) end
+			return ...
+		end
 		Card[name] = function(self, ...)
 			if playing(self) then
 				forget(self)
 				return forget(self, f(self, ...))
 			end
-			enh.version = enh.version + 1
-			return enh_changed(f(self, ...))
+			if in_play(self) then bump(label, self) end
+			return after(self, f(self, ...))
 		end
 	end
 	for _, name in ipairs({"set_ability", "set_edition", "set_seal", "set_base", "add_sticker", "remove_sticker",
@@ -635,13 +667,21 @@ local function enh_watch()
 	local function wrap_area(name)
 		local f = CardArea[name]
 		if type(f) ~= "function" then return end
+		local label = "CardArea:" .. name
+		local function after(...)
+			bump(label)
+			return ...
+		end
 		CardArea[name] = function(self, card, ...)
-			if playing(card) and self ~= G.jokers and self ~= G.consumeables and self ~= G.vouchers then
+			if in_play_area(self) or (not playing(card) and in_play(card)) then
+				bump(label, card)
+				return after(f(self, card, ...))
+			end
+			if playing(card) then
 				forget(card)
 				return forget(card, f(self, card, ...))
 			end
-			enh.version = enh.version + 1
-			return enh_changed(f(self, card, ...))
+			return f(self, card, ...)
 		end
 	end
 	wrap_area("emplace")
@@ -649,23 +689,23 @@ local function enh_watch()
 	local cache = SMODS.enh_cache
 	local write = cache.write
 	cache.write = function(self, key, value)
-		if value == nil and not playing(key) then enh.version = enh.version + 1 end
+		if value == nil and not playing(key) and in_play(key) then bump("enh_cache:write", key) end
 		return write(self, key, value)
 	end
-	local function not_a_check(context)
-		if type(context) ~= "table" or not context.check_enhancement then enh.version = enh.version + 1 end
+	local function not_a_query(context)
+		if type(context) ~= "table" or not query(context) then bump("calculation", context) end
 	end
 	local calc = SMODS.calculate_context
 	if type(calc) == "function" then
 		SMODS.calculate_context = function(context, ...)
-			not_a_check(context)
+			not_a_query(context)
 			return calc(context, ...)
 		end
 	end
 	if type(eval_card) == "function" then
 		local ev = eval_card
 		eval_card = function(card, context, ...)
-			not_a_check(context)
+			not_a_query(context)
 			return ev(card, context, ...)
 		end
 	end
