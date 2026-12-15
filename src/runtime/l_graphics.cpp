@@ -2180,7 +2180,7 @@ int w_freeMemory(lua_State* L) {
 // Extension: love.graphics._b360_memory(): a table of where memory goes, in
 // bytes: free (the title's free physical memory, if known), heap and
 // heap_held (the C heap: in use, and taken from the system), lua_slabs
-// (Lua's small-object slabs, kept at their peak), images, canvases (made;
+// (Lua's small-object slabs, given back when empty), images, canvases (made;
 // canvases get memory on first use), canvases_asked, sounds (decoded
 // effects) and music (encoded, streamed).
 int w_memory(lua_State* L) {
@@ -2217,6 +2217,13 @@ int w_memory(lua_State* L) {
     lua_setfield(L, -2, "sounds");
     lua_pushnumber(L, (double)encoded);
     lua_setfield(L, -2, "music");
+    return 1;
+}
+
+// Extension: love.graphics._b360_trimLuaHeap(): gives back the memory of
+// Lua's heap regions that are empty after a collection; returns the bytes.
+int w_trimLuaHeap(lua_State* L) {
+    lua_pushnumber(L, (double)trimLuaHeap(L));
     return 1;
 }
 
@@ -2382,7 +2389,7 @@ const luaL_Reg kFuncs[] = {
     {"_b360_newParticleList", w_newParticleList}, {"_b360_particlesAdopt", w_particlesAdopt},
     {"_b360_particlesMove", w_particlesMove}, {"_b360_particlesDraw", w_particlesDraw},
     {"_b360_unloadImages", w_unloadImages}, {"_b360_freeMemory", w_freeMemory},
-    {"_b360_memory", w_memory},
+    {"_b360_memory", w_memory}, {"_b360_trimLuaHeap", w_trimLuaHeap},
     {"setStencilTest", w_none}, {"stencil", w_none}, {"flushBatch", w_none}, {"discard", w_none},
     {NULL, NULL}};
 

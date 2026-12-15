@@ -89,6 +89,7 @@ void freeLargeRegion(void* p) {
 class LifoPool {
 public:
     enum { CHUNK = 64 * 1024 };
+    size_t trim() { return 0; }
 
     LifoPool() : bump(NULL), bumpLeft(0) { memset(freeList, 0, sizeof(freeList)); }
     ~LifoPool() {
@@ -135,8 +136,8 @@ private:
     std::vector<void*> chunks;
 };
 
-// Bytes of slab regions all Lua states hold (they're kept for reuse, so this
-// is the small-object peak), for memory reports.
+// Bytes of slab regions all Lua states hold, for memory reports. Regions stay
+// for reuse until trimLuaHeap gives back the empty ones.
 size_t g_slabRegionBytes = 0;
 
 class SlabPool {
@@ -185,7 +186,42 @@ public:
             // move a slab back and forth.
             unlink(partial[c], s);
             insert(empty, s);
+            s->unused = true;
         }
+    }
+
+    // Gives back regions whose slabs are all unused, but one kept spare: a
+    // burst of garbage (Steamodded in a booster pack) grew the heap to 115 MB
+    // on the console, and the regions stayed taken after collection. New
+    // objects go to the lowest slabs, so the high regions empty out. Returns
+    // the bytes given back.
+    size_t trim() {
+        size_t freed = 0;
+        bool spareKept = false;
+        for (size_t i = regions.size(); i-- > 0;) {
+            char* base = (char*)(((size_t)regions[i] + SLAB - 1) & ~(size_t)(SLAB - 1));
+            char* end = base + (size_t)REGION_SLABS * SLAB;
+            if (regionNext >= base && regionNext < end) continue;   // still being carved up
+            bool allUnused = true;
+            for (int k = 0; k < REGION_SLABS && allUnused; ++k) allUnused = ((Slab*)(base + (size_t)k * SLAB))->unused;
+            if (!allUnused) continue;
+            if (!spareKept) {
+                spareKept = true;
+                continue;
+            }
+            for (int k = 0; k < REGION_SLABS; ++k) unlink(empty, (Slab*)(base + (size_t)k * SLAB));
+#ifdef __XSDK__
+            if (regionLarge[i]) freeLargeRegion(regions[i]);
+            else free(regions[i]);
+#else
+            free(regions[i]);
+#endif
+            regions.erase(regions.begin() + i);
+            regionLarge.erase(regionLarge.begin() + i);
+            g_slabRegionBytes -= (size_t)REGION_SLABS * SLAB;
+            freed += (size_t)REGION_SLABS * SLAB;
+        }
+        return freed;
     }
 
 private:
@@ -196,6 +232,7 @@ private:
         char* bump;       // never handed out from here to the slab's end
         size_t used;      // blocks handed out
         bool listed;      // in a class's partial list or the empty list
+        bool unused;      // in the empty list
     };
     enum { HEADER = (sizeof(Slab) + GRAIN - 1) / GRAIN * GRAIN };
 
@@ -265,6 +302,7 @@ private:
         s->freeList = NULL;
         s->bump = (char*)s + HEADER;
         s->used = 0;
+        s->unused = false;
         insert(partial[c], s);
         return s;
     }
@@ -321,6 +359,16 @@ lua_State* newRawLuaState() {
 }
 
 size_t luaSlabBytes() { return g_slabRegionBytes; }
+
+size_t trimLuaHeap(lua_State* L) {
+#if B360_LUA_ALLOC
+    void* ud = NULL;
+    if (lua_getallocf(L, &ud) == poolAlloc) return ((LuaPool*)ud)->trim();
+#else
+    (void)L;
+#endif
+    return 0;
+}
 
 void closeLuaState(lua_State* L) {
     void* ud = NULL;

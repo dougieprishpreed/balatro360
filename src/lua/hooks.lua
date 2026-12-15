@@ -592,6 +592,31 @@ function B360.screen_shaders(game)
 	end
 end
 
+-- Card:should_hide_front (Steamodded's): see mod_speedups.toml. The card's
+-- answer is kept with the frame it was worked out in and its center,
+-- edition and seal; cards start staggered so they don't all ask at once.
+function B360.hide_front(card)
+	if not SMODS.optional_features.quantum_enhancements then
+		return SMODS.has_playing_card_property(card, "replace_base_card")
+	end
+	local frame = G.FRAMES.DRAW or 0
+	local c = card.b360_hide
+	local center, edition, seal = card.config.center, card.edition, card.seal
+	if c and frame >= c[1] and frame - c[1] < 15 and c[2] == center and c[3] == edition and c[4] == seal then
+		return c[5]
+	end
+	local r = SMODS.has_playing_card_property(card, "replace_base_card")
+	if not c then
+		c = {}
+		card.b360_hide = c
+		c[1] = frame - (type(card.ID) == "number" and card.ID % 15 or 0)
+	else
+		c[1] = frame
+	end
+	c[2], c[3], c[4], c[5] = center, edition, seal, r
+	return r
+end
+
 -- Card:draw (Steamodded's): the draw steps in SMODS.DrawStep.obj_buffer's
 -- order, as Steamodded runs them. For a step using Steamodded's own checks,
 -- whether it applies depends on the layer and its conditions (vortex,
@@ -845,47 +870,72 @@ local function reuse_canvases_on_resize()
 	end
 end
 
--- Balatro's nuGC (each frame) gives Lua's collector 0.3 ms and collects in
--- full only past 300 MB of Lua heap, a PC figure. With mods there's more
--- garbage a frame and the console's CPU gets through less of it, so the heap
--- swung between 15 and 31 MB in a console run at 5 MB free; and Lua keeps
--- the memory it grew into (lua_alloc.cpp), so each new peak is taken for
--- good. Below B360_MEMORY_RESERVE MB free (32), the collector gets four
--- times the time, and a full collection runs when the heap has grown by a
--- quarter since the last one (2 s apart at most often). The reserve
--- needs the console's free memory; on PC, B360_MEMORY_RESERVE set acts as
--- if memory were always short, for testing.
-local function install_memory_guard(cfg)
+-- Balatro's nuGC (each frame) gives Lua's collector 0.3 ms and stops it
+-- otherwise; it collects in full only past 300 MB of Lua heap, a PC figure.
+-- With mods there can be more garbage a frame than the console gets through
+-- in 0.3 ms: in a booster pack with Lost Edition (before the should_hide_front
+-- speedup) the heap went from 15 to 115 MB in half a minute, the memory was
+-- never given back, and an earlier guard then collected in full every 2 s
+-- (150 ms each) for the rest of the session. With mods, this nuGC keeps
+-- the collector's pace: each frame's budget grows with how far the heap is
+-- past what was live at the end of the last cycle (up to 8 times, 2.4 ms),
+-- and when a cycle ends the heap regions it emptied are given back
+-- (lua_alloc.cpp). Below B360_MEMORY_RESERVE MB free (32) with the heap at
+-- twice that, it collects in full, 10 s apart at most. On PC, B360_MEMORY_RESERVE set acts as if
+-- memory were always short, for testing.
+local function install_gc_pace(cfg)
 	if type(nuGC) ~= "function" then return end
-	local free_mb = love.graphics._b360_freeMemory
+	local graphics, timer = love.graphics, love.timer
+	local free_mb = graphics._b360_freeMemory
+	local trim = graphics._b360_trimLuaHeap
 	local reserve = type(cfg.B360_MEMORY_RESERVE) == "number" and cfg.B360_MEMORY_RESERVE or 32
 	if not (free_mb and free_mb()) then
-		if type(cfg.B360_MEMORY_RESERVE) ~= "number" then return end
-		free_mb = function() return reserve / 2 end
-	end
-	local orig = nuGC
-	local frames, mb, last_full, base, logged = 0, 1e9, -1e9, collectgarbage("count"), -1e9
-	nuGC = function(time_budget, memory_ceiling, disable_otherwise)
-		frames = frames + 1
-		if frames % 15 == 1 then mb = free_mb() or 1e9 end
-		if mb < reserve then
-			local now = love.timer.getTime()
-			local kb = collectgarbage("count")
-			if kb > base * 1.25 + 1024 and now - last_full > 2 then
-				if now - logged > 60 then
-					logged = now
-					print(string.format("[mem] %.0f MB free (reserve %d): collecting Lua's garbage in full (heap %.1f MB)",
-						mb, reserve, kb / 1024))
-				end
-				last_full = now
-				collectgarbage("collect")
-				base = collectgarbage("count")
-				if disable_otherwise then collectgarbage("stop") end
-				return
-			end
-			time_budget = (time_budget or 3e-4) * 4
+		if type(cfg.B360_MEMORY_RESERVE) == "number" then
+			free_mb = function() return reserve / 2 end
+		else
+			free_mb = function() return nil end
 		end
-		return orig(time_budget, memory_ceiling, disable_otherwise)
+	end
+	local live = collectgarbage("count")
+	local frames, mb, last_full, logged, trimmed = 0, nil, -1e9, -1e9, 0
+	local function cycle_done()
+		live = collectgarbage("count")
+		if trim then trimmed = trimmed + trim() end
+	end
+	nuGC = function(time_budget, memory_ceiling, disable_otherwise)
+		time_budget = time_budget or 3e-4
+		memory_ceiling = memory_ceiling or 300
+		frames = frames + 1
+		if frames % 15 == 1 then mb = free_mb() end
+		local kb = collectgarbage("count")
+		local target = live * 1.5 + 2048
+		if kb > target then time_budget = time_budget * math.min(8, 2 * kb / target) end
+		local now = timer.getTime()
+		if mb and mb < reserve and kb > live * 2 + 4096 and now - last_full > 10 then
+			if now - logged > 60 then
+				logged = now
+				print(string.format("[mem] %.0f MB free (reserve %d): collecting Lua's garbage in full (heap %.1f MB)",
+					mb, reserve, kb / 1024))
+			end
+			last_full = now
+			collectgarbage("collect")
+			cycle_done()
+		else
+			local steps = 0
+			while timer.getTime() - now < time_budget and steps < 1000 do
+				if collectgarbage("step", 1) then cycle_done() end
+				steps = steps + 1
+			end
+			if collectgarbage("count") / 1024 > memory_ceiling then
+				collectgarbage("collect")
+				cycle_done()
+			end
+		end
+		if trimmed >= 8 * 1048576 then
+			print(string.format("[mem] gave back %.0f MB of Lua heap regions", trimmed / 1048576))
+			trimmed = 0
+		end
+		if disable_otherwise then collectgarbage("stop") end
 	end
 end
 
@@ -895,6 +945,7 @@ function love._b360_postmain()
 		-- Mods replace base classes' methods after this point; copies in the
 		-- subclasses would hide those changes.
 		print("[b360] mods loaded: class methods left unflattened")
+		install_gc_pace(config())
 		-- Steamodded opens and closes the credits overlay while the splash
 		-- screen is prepared, which leaves the cursor's place before it (the
 		-- corner, as the pad isn't in use yet) on the base layer. The first
@@ -937,7 +988,6 @@ function love._b360_postmain()
 		love.graphics._b360_setSafeArea(cfg.B360_SAFE_AREA)
 	end
 	reuse_canvases_on_resize()
-	install_memory_guard(cfg)
 	apply_frame_rate(cfg)
 	install_perf_tools(cfg)
 	install_shader_hooks(cfg)

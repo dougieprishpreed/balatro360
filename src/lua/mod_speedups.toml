@@ -194,3 +194,29 @@ love.graphics.setCanvas()
 love.graphics.setShader()
 B360.screen_shaders(self)
 '''
+
+# Card:should_hide_front, asked several times a card a frame while it's
+# drawn: with quantum enhancements on (Lost Edition turns them on), it runs
+# a full calculation over every joker, consumable and voucher for each card
+# (Steamodded's enhancement cache is cleared each frame), ~70 KB of garbage
+# a frame with the hand showing. The answer (whether a card's front is
+# hidden, as a Stone card's) is asked again every 15 frames, or at once
+# when the card's enhancement, edition or seal changes. Scoring still asks
+# Steamodded each time.
+[[patches]]
+[patches.pattern]
+name = "card front hidden: asked again every 15 frames"
+target = '=[SMODS _ "src/utils.lua"]'
+pattern = '''
+function Card:should_hide_front()
+if (self.delay_center or {}).replace_base_card then return true end
+return SMODS.has_playing_card_property(self, 'replace_base_card')
+'''
+position = "at"
+match_indent = true
+times = 1
+payload = '''
+function Card:should_hide_front()
+    if (self.delay_center or {}).replace_base_card then return true end
+    return B360.hide_front(self)
+'''

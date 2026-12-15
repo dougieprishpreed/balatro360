@@ -133,8 +133,9 @@ return {
     B360_LOG_MEMORY = true, -- with each [perf] line, a [mem] line: where
                             -- memory goes (Lua, C heap, images, canvases,
                             -- sounds, music)
-    B360_MEMORY_RESERVE = 32, -- MB free below which Lua's garbage is
-                            -- collected harder (on PC: as if always short)
+    B360_MEMORY_RESERVE = 32, -- with mods, MB free below which Lua's garbage
+                            -- is collected in full when the heap has doubled,
+                            -- 10 s apart at most (on PC: as if always short)
     B360_MOD_SPEEDUPS = false, -- leave out Balatro360's own patches to
                             -- Steamodded (src/lua/mod_speedups.toml), e.g. to
                             -- check whether a mod problem comes from them

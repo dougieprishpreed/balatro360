@@ -46,6 +46,9 @@ void closeLuaState(lua_State* L);
 // regions (lua_alloc.cpp), of decoded sound effects and of encoded music
 // (l_audio.cpp).
 size_t luaSlabBytes();
+// Gives back the slab regions L's heap no longer uses (one kept spare).
+// Returns the bytes given back.
+size_t trimLuaHeap(lua_State* L);
 void soundMemory(size_t& decoded, size_t& encoded);
 
 // Creates a fully initialised Lua state (all libraries + love modules).
