@@ -159,9 +159,11 @@ if not io then
 	package.loaded.io = io
 end
 
--- LÖVE's utf8 module (Lua 5.3's utf8 library).
+-- LÖVE's utf8 module (Lua 5.3's utf8 library). charpattern is LÖVE's 5.1
+-- form: a 5.1 pattern can't hold "\0" (Steamodded's crash screen failed on
+-- it with "malformed pattern" and hid the real error).
 package.preload["utf8"] = function()
-	local utf8 = { charpattern = "[\0-\x7F\xC2-\xF4][\x80-\xBF]*" }
+	local utf8 = { charpattern = "[%z\1-\127\194-\244][\128-\191]*" }
 	local function encode(cp)
 		if cp < 0x80 then return string.char(cp) end
 		if cp < 0x800 then return string.char(0xC0 + math.floor(cp / 0x40), 0x80 + cp % 0x40) end

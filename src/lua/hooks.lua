@@ -592,29 +592,126 @@ function B360.screen_shaders(game)
 	end
 end
 
--- Card:should_hide_front (Steamodded's): see mod_speedups.toml. The card's
--- answer is kept with the frame it was worked out in and its center,
--- edition and seal; cards start staggered so they don't all ask at once.
-function B360.hide_front(card)
-	if not SMODS.optional_features.quantum_enhancements then
-		return SMODS.has_playing_card_property(card, "replace_base_card")
+-- Steamodded's enhancement cache (see mod_speedups.toml): emptied at most
+-- once a frame, and only when something may have changed an answer since.
+-- Changes are seen through the methods that change cards (wrapped on the
+-- first frame, outside every mod's own wrappers), through calculations
+-- other than enhancement checks, and through the game state and blind;
+-- other answers are refreshed within 15 frames.
+local enh = { version = 0, seen = -1, frames = 0 }
+local function enh_changed(...)
+	enh.version = enh.version + 1
+	return ...
+end
+-- A playing card's own change (dealt, discarded, enhanced, given an edition
+-- or seal) drops only its own answer, as Steamodded's own invalidation does;
+-- anything else (jokers, consumables, vouchers) drops every answer.
+local function playing(card)
+	return type(card) == "table" and card.playing_card ~= nil
+end
+local function forget(card, ...)
+	local data = SMODS.enh_cache.data
+	if data then data[card] = nil end
+	return ...
+end
+local function enh_watch()
+	enh.watching = true
+	local function wrap_card(name)
+		local f = Card[name]
+		if type(f) ~= "function" then return end
+		Card[name] = function(self, ...)
+			if playing(self) then
+				forget(self)
+				return forget(self, f(self, ...))
+			end
+			enh.version = enh.version + 1
+			return enh_changed(f(self, ...))
+		end
 	end
-	local frame = G.FRAMES.DRAW or 0
-	local c = card.b360_hide
-	local center, edition, seal = card.config.center, card.edition, card.seal
-	if c and frame >= c[1] and frame - c[1] < 15 and c[2] == center and c[3] == edition and c[4] == seal then
-		return c[5]
+	for _, name in ipairs({"set_ability", "set_edition", "set_seal", "set_base", "add_sticker", "remove_sticker",
+		"add_to_deck", "remove_from_deck", "remove", "quantum_set_ability"}) do
+		wrap_card(name)
 	end
-	local r = SMODS.has_playing_card_property(card, "replace_base_card")
-	if not c then
-		c = {}
-		card.b360_hide = c
-		c[1] = frame - (type(card.ID) == "number" and card.ID % 15 or 0)
+	local function wrap_area(name)
+		local f = CardArea[name]
+		if type(f) ~= "function" then return end
+		CardArea[name] = function(self, card, ...)
+			if playing(card) and self ~= G.jokers and self ~= G.consumeables and self ~= G.vouchers then
+				forget(card)
+				return forget(card, f(self, card, ...))
+			end
+			enh.version = enh.version + 1
+			return enh_changed(f(self, card, ...))
+		end
+	end
+	wrap_area("emplace")
+	wrap_area("remove_card")
+	local cache = SMODS.enh_cache
+	local write = cache.write
+	cache.write = function(self, key, value)
+		if value == nil and not playing(key) then enh.version = enh.version + 1 end
+		return write(self, key, value)
+	end
+	local function not_a_check(context)
+		if type(context) ~= "table" or not context.check_enhancement then enh.version = enh.version + 1 end
+	end
+	local calc = SMODS.calculate_context
+	if type(calc) == "function" then
+		SMODS.calculate_context = function(context, ...)
+			not_a_check(context)
+			return calc(context, ...)
+		end
+	end
+	if type(eval_card) == "function" then
+		local ev = eval_card
+		eval_card = function(card, context, ...)
+			not_a_check(context)
+			return ev(card, context, ...)
+		end
+	end
+end
+
+function B360.enh_frame()
+	if not enh.watching then enh_watch() end
+	enh.frames = enh.frames + 1
+	local blind = G.GAME and G.GAME.blind
+	local key = blind and blind.config and blind.config.blind
+	local disabled = blind and blind.disabled
+	if enh.version ~= enh.seen or G.STATE ~= enh.state or key ~= enh.blind or disabled ~= enh.disabled then
+		SMODS.enh_cache:clear()
+		enh.seen, enh.state, enh.blind, enh.disabled = enh.version, G.STATE, key, disabled
 	else
-		c[1] = frame
+		-- Answers that depend on something else (a joker's own counters,
+		-- money, time) are asked again within 15 frames: a fifteenth of the
+		-- cards each frame, so no frame recalculates the whole deck.
+		local slot = enh.frames % 15
+		local data = SMODS.enh_cache.data
+		for card in pairs(data) do
+			if (type(card.ID) == "number" and card.ID or 0) % 15 == slot then data[card] = nil end
+		end
 	end
-	c[2], c[3], c[4], c[5] = center, edition, seal, r
-	return r
+end
+
+-- SMODS.get_enhancements' set for has_enhancement and
+-- has_playing_card_property, which only read it: the cached table itself,
+-- or one shared per enhancement when quantum enhancements are off. Through
+-- SMODS.get_enhancements when another mod has replaced it.
+local no_enhancement, one_enhancement = {}, setmetatable({}, { __mode = "k" })
+function B360.enhancements(card)
+	if SMODS.get_enhancements ~= B360.enh_fn then return SMODS.get_enhancements(card) end
+	if not SMODS.optional_features.quantum_enhancements or not G.hand or G.OVERLAY_MENU then
+		local center = card.config.center
+		if card.ability.set ~= "Enhanced" then return no_enhancement end
+		local t = one_enhancement[center]
+		if not t then
+			t = { [center.key] = true }
+			one_enhancement[center] = t
+		end
+		return t
+	end
+	local t = SMODS.enh_cache.data[card]
+	if t then return t end
+	return SMODS.get_enhancements(card)
 end
 
 -- Card:draw (Steamodded's): the draw steps in SMODS.DrawStep.obj_buffer's

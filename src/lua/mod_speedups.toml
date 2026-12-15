@@ -195,28 +195,69 @@ love.graphics.setShader()
 B360.screen_shaders(self)
 '''
 
-# Card:should_hide_front, asked several times a card a frame while it's
-# drawn: with quantum enhancements on (Lost Edition turns them on), it runs
-# a full calculation over every joker, consumable and voucher for each card
-# (Steamodded's enhancement cache is cleared each frame), ~70 KB of garbage
-# a frame with the hand showing. The answer (whether a card's front is
-# hidden, as a Stone card's) is asked again every 15 frames, or at once
-# when the card's enhancement, edition or seal changes. Scoring still asks
-# Steamodded each time.
+# Enhancement lookups. With quantum enhancements on (Lost Edition turns them
+# on), SMODS.get_enhancements runs a full calculation over every joker,
+# consumable, voucher, deck, blind and mod for each card it's asked about,
+# and Steamodded empties its cache every frame. Steel Joker, Stone Joker,
+# Cloud 9 and Driver's License count over the whole deck every frame, and
+# cards ask whether their front is hidden as they're drawn, so with any of
+# them the cache was refilled with 52+ calculations a frame on every screen
+# (~370 KB of garbage and twice the Lua work of Steamodded alone). The
+# cache now lasts until something could change an answer: a card's ability,
+# edition, seal, rank, suit or stickers change (Steamodded's own points),
+# a card moves between areas or into or out of the deck, a calculation
+# other than an enhancement check runs (scoring, joker effects), the game
+# state or blind changes; each card's answer is also asked again within 15
+# frames, a fifteenth of the cards a frame. See B360.enh_frame.
 [[patches]]
 [patches.pattern]
-name = "card front hidden: asked again every 15 frames"
-target = '=[SMODS _ "src/utils.lua"]'
-pattern = '''
-function Card:should_hide_front()
-if (self.delay_center or {}).replace_base_card then return true end
-return SMODS.has_playing_card_property(self, 'replace_base_card')
-'''
+name = "enhancement cache: kept until something changes"
+target = "game.lua"
+pattern = "SMODS.enh_cache:clear()"
 position = "at"
 match_indent = true
 times = 1
-payload = '''
-function Card:should_hide_front()
-    if (self.delay_center or {}).replace_base_card then return true end
-    return B360.hide_front(self)
-'''
+payload = "B360.enh_frame()"
+
+# The cache test copied the cached table only to see it's there.
+[[patches]]
+[patches.pattern]
+name = "enhancement cache: no copy for the check"
+target = '=[SMODS _ "src/utils.lua"]'
+pattern = "if not SMODS.enh_cache:read(card, extra_only) then"
+position = "at"
+match_indent = true
+times = 1
+payload = "if not SMODS.enh_cache.data[card] then"
+
+# has_enhancement and has_playing_card_property only read the set: no copy
+# (Steamodded copies it for every call, ~200 a frame with those jokers).
+[[patches]]
+[patches.pattern]
+name = "enhancement lookups: read without a copy"
+target = '=[SMODS _ "src/utils.lua"]'
+pattern = "local enhancements = SMODS.get_enhancements(card)\nif enhancements[key] then return true end"
+position = "at"
+match_indent = true
+times = 1
+payload = "if B360.enhancements(card)[key] then return true end"
+
+[[patches]]
+[patches.pattern]
+name = "enhancement properties: read without a copy"
+target = '=[SMODS _ "src/utils.lua"]'
+pattern = "for k, _ in pairs(SMODS.get_enhancements(card)) do"
+position = "at"
+match_indent = true
+times = 1
+payload = "for k, _ in pairs(B360.enhancements(card)) do"
+
+[[patches]]
+[patches.pattern]
+name = "enhancement lookups: Steamodded's own function"
+target = '=[SMODS _ "src/utils.lua"]'
+pattern = "SMODS.enh_cache = {"
+position = "before"
+match_indent = true
+times = 1
+payload = "B360.enh_fn = SMODS.get_enhancements"
