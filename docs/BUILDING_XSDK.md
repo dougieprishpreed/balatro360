@@ -54,13 +54,20 @@ for trying newer heads).
 Local fixes to a dependency live in `tools/xsdk/patches/<name>/*.patch`;
 bootstrap applies them in order as commits on the pin, and `verify_deps.py`
 accepts the pin with exactly those patches (compared by patch ID). xsdk has
-one: 1280x720 scaled onto interlaced outputs (1080i, 480i), from clover360,
+two. The first scales 1280x720 onto interlaced outputs (1080i), from clover360,
 where the stock SDK keeps the kernel's 640x480 and vulkan4xenon's swapchain
 fails. Progressive outputs write the same display registers as before.
+The second is for 480i and 576i (composite and S-Video, CRT sets), where the
+first stopped the display: the kernel sets the scaler, as for a retail game,
+and the output's window is reset everywhere (480p on a 4:3 screen), following
+what xenosworks/xsdk#25 measured on a devkit. `interlace.txt` with 0x100 uses
+xsdk's own scaler settings there instead. `default.log`'s "display:" lines
+say what the kernel had, what was asked for and what it set.
+
 For trying the alternatives on a console, `interlace.txt` beside
 `default.xex` holds one number (such as `0x22`) passed to
 `xsdk_display_interlace_variant`: 0x1/0x2 count a field's or the frame's
-lines in the vertical factor; 0x10/0x20/0x30 start the bottom field at the
+lines in the vertical factor (1080i only); 0x10/0x20/0x30 start the bottom field at the
 kernel's offset, one line below the top, or with the top.
 
 ## 2. Build the XEX

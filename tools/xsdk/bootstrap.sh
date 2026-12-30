@@ -32,7 +32,7 @@ fetch luajit https://github.com/LuaJIT/LuaJIT.git v2.0 2410b57fd466298e6a64a6898
 
 # Local patches on a pinned checkout: tools/xsdk/patches/<name>/*.patch, in
 # order, applied as commits on the pin (verify_deps.py checks them by patch
-# ID). xsdk: 1280x720 on interlaced outputs (1080i, 480i).
+# ID). xsdk: 1280x720 on interlaced outputs (1080i, then 480i and 576i).
 apply_patches() {
   local name="$1" sha="$2" dir="$ROOT/tools/xsdk/patches/$1"
   [ -d "$dir" ] || return 0
