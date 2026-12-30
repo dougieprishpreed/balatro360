@@ -415,10 +415,12 @@ end
 -- love._b360_collidesWithPoint (l_accel.cpp), the same arithmetic in C++.
 -- UIElement's own calls Node.collides_with_point; flatten_classes copies it
 -- into the subclasses. Only for the functions it was written against
--- (Node:collides_with_point up to the next function, and the helpers).
+-- (Node:collides_with_point up to the next function, and the helpers). With
+-- mods, the version that also fills the node's ARGS.collides_with_point_point,
+-- which Steamodded reads (issue #9).
 local COLLIDES_FNV, POINT_HELPERS_FNV = 2519979600, 2754489206
 hooks["engine/node"] = function()
-	local collides = love._b360_collidesWithPoint
+	local collides = modded() and love._b360_collidesWithPointArgs or love._b360_collidesWithPoint
 	if type(Node) ~= "table" or not collides or type(bit) ~= "table" then return end
 	if config().B360_NATIVE_COLLISION == false then return end
 	local node = game_source("engine/node.lua") or ""
